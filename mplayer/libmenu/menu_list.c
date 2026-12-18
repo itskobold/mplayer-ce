@@ -131,6 +131,15 @@ void menu_list_draw(menu_t* menu,mp_image_t* mpi) {
     mpriv->disp_lines = count;
   }
 
+#ifdef GEKKO
+  // No y position given: center the menu vertically (x < 0 centers it
+  // horizontally already).
+  if(mpriv->y <= 0) {
+    int cy = (h - (th + need_h)) / 2;
+    if(cy > y) y = cy;
+  }
+#endif
+
   bg_w = need_w+2*mpriv->minb;
   if(th > 0) {
     int tw,th2;

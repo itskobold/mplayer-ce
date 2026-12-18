@@ -70,6 +70,12 @@
 #include "libavutil/avstring.h"
 #include "edl.h"
 
+#ifdef GEKKO
+extern void mplayer_trick_play(int dir);
+extern void mplayer_cancel_trick_play(void);
+extern int mplayer_trick_play_active(void);
+#endif
+
 static void rescale_input_coordinates(int ix, int iy, double *dx, double *dy)
 {
     //remove the borders, if any, and rescale to the range [0,1],[0,1]
@@ -636,7 +642,9 @@ static int mp_property_pause(m_option_t *prop, int action, void *arg,
 static int mp_property_volume(m_option_t *prop, int action, void *arg,
                               MPContext *mpctx)
 {
-
+#ifdef GEKKO
+    return M_PROPERTY_UNAVAILABLE;
+#else
     if (!mpctx->sh_audio)
         return M_PROPERTY_UNAVAILABLE;
 
@@ -686,13 +694,16 @@ static int mp_property_volume(m_option_t *prop, int action, void *arg,
         return M_PROPERTY_OK;
     }
     return M_PROPERTY_NOT_IMPLEMENTED;
+#endif
 }
 
 /// Mute (RW)
 static int mp_property_mute(m_option_t *prop, int action, void *arg,
                             MPContext *mpctx)
 {
-
+#ifdef GEKKO
+    return M_PROPERTY_UNAVAILABLE;
+#else
     if (!mpctx->sh_audio)
         return M_PROPERTY_UNAVAILABLE;
 
@@ -724,6 +735,7 @@ static int mp_property_mute(m_option_t *prop, int action, void *arg,
         return m_property_flag(prop, action, arg, &mpctx->mixer.muted);
 
     }
+#endif
 }
 
 /// Audio delay (RW)
@@ -2606,6 +2618,12 @@ int run_command(MPContext *mpctx, mp_cmd_t *cmd)
     sh_audio_t * const sh_audio = mpctx->sh_audio;
     sh_video_t * const sh_video = mpctx->sh_video;
     int brk_cmd = 0;
+#ifdef GEKKO
+    if (cmd->id == MP_CMD_SEEK_CHAPTER || cmd->id == MP_CMD_SEEK ||
+        cmd->id == MP_CMD_DVDNAV || cmd->id == MP_CMD_STOP ||
+        cmd->id == MP_CMD_QUIT)
+        mplayer_cancel_trick_play();
+#endif
     if (!set_property_command(mpctx, cmd))
         switch (cmd->id) {
         case MP_CMD_SEEK:{
@@ -2766,10 +2784,80 @@ int run_command(MPContext *mpctx, mp_cmd_t *cmd)
             } break;
 
         case MP_CMD_FRAME_STEP:
-        case MP_CMD_PAUSE:
             cmd->pausing = 1;
             brk_cmd = 1;
             break;
+
+        case MP_CMD_PAUSE:
+#ifdef GEKKO
+            if (mplayer_trick_play_active()) {
+                mplayer_cancel_trick_play();
+                set_osd_msg(OSD_MSG_SPEED, 1, osd_duration, "Play 1x");
+                brk_cmd = 1;
+                break;
+            }
+#endif
+            cmd->pausing = 1;
+            brk_cmd = 1;
+            break;
+
+#ifdef GEKKO
+        case MP_CMD_TRICK_PLAY:
+            mplayer_trick_play(cmd->args[0].v.i);
+            brk_cmd = 1;
+            break;
+
+        case MP_CMD_SUB_TOGGLE: {
+            int active;
+            update_global_sub_size(mpctx);
+            active = sub_visibility &&
+                     (mpctx->global_sub_pos >= 0 || dvdsub_id >= 0 || subdata != NULL);
+            if (active) {
+                sub_visibility = 0;
+                vo_osd_changed(OSDTYPE_SUBTITLE);
+                if (vo_spudec)
+                    vo_osd_changed(OSDTYPE_SPU);
+                set_osd_msg(OSD_MSG_TEXT, 1, osd_duration, "Subtitles: Off");
+            } else {
+                if (mpctx->global_sub_pos < 0 && dvdsub_id < 0 && !subdata) {
+                    int pick = 0;
+                    if (mpctx->global_sub_size <= 0) {
+                        set_osd_msg(OSD_MSG_TEXT, 1, osd_duration, "No subtitles");
+                        break;
+                    }
+#ifdef CONFIG_DVDNAV
+                    if (mpctx->stream && mpctx->stream->type == STREAMTYPE_DVDNAV && dvdsub_lang) {
+                        int i;
+                        for (i = 0; i < mpctx->global_sub_size; i++) {
+                            unsigned char lang[3] = { 0, 0, 0 };
+                            if (mp_dvdnav_lang_from_sid(mpctx->stream, i, lang) &&
+                                strncasecmp((const char *)lang, dvdsub_lang, 2) == 0) {
+                                pick = i;
+                                break;
+                            }
+                        }
+                    }
+#endif
+                    mp_property_do("sub", M_PROPERTY_SET, &pick, mpctx);
+                }
+                sub_visibility = 1;
+                vo_osd_changed(OSDTYPE_SUBTITLE);
+                if (vo_spudec)
+                    vo_osd_changed(OSDTYPE_SPU);
+#ifdef CONFIG_DVDNAV
+                if (mpctx->stream && mpctx->stream->type == STREAMTYPE_DVDNAV && dvdsub_id >= 0) {
+                    unsigned char lang[3] = { 0, 0, 0 };
+                    if (mp_dvdnav_lang_from_sid(mpctx->stream, dvdsub_id, lang) && lang[0]) {
+                        set_osd_msg(OSD_MSG_TEXT, 1, osd_duration, "Subtitles: On (%s)", lang);
+                        break;
+                    }
+                }
+#endif
+                set_osd_msg(OSD_MSG_TEXT, 1, osd_duration, "Subtitles: On");
+            }
+            break;
+        }
+#endif
 
         case MP_CMD_FILE_FILTER:
             file_filter = cmd->args[0].v.i;

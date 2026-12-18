@@ -39,17 +39,15 @@
 #include <ogc/usbmouse.h>
 
 
-#define PAD_DEADZONE 18
-#define PAD_MODIFIER 16
+#define STICK_REPEAT_INITIAL_MS 350
+#define STICK_REPEAT_RATE_MS    150
 
 #define IR_OFFSET 96
 
 typedef struct {
-	u16 pad;
-	u32 wpad;
+	u32 btn;
 	int key;
-} pad_map;
-
+} btn_map;
 
 extern int screenwidth;
 extern int screenheight;
@@ -64,31 +62,131 @@ bool nunchuk_update = false;
 
 static int getch2_status = false;
 
-static const pad_map pad_maps[] = {
-	{ PAD_BUTTON_A,		WPAD_BUTTON_A,		'a' },
-	{ PAD_BUTTON_B,		WPAD_BUTTON_B,		'b' },
-	{ PAD_BUTTON_X,		WPAD_BUTTON_1,		'x' },
-	{ PAD_BUTTON_START,	WPAD_BUTTON_HOME,	'z' },
-	{ PAD_TRIGGER_L,	WPAD_BUTTON_MINUS,	'l' },
-	{ PAD_TRIGGER_R,	WPAD_BUTTON_PLUS,	'r' },
-	{ PAD_BUTTON_LEFT,	WPAD_BUTTON_LEFT,	KEY_LEFT },
-	{ PAD_BUTTON_RIGHT,	WPAD_BUTTON_RIGHT,	KEY_RIGHT },
-	{ PAD_BUTTON_UP,	WPAD_BUTTON_UP,		KEY_UP },
-	{ PAD_BUTTON_DOWN,	WPAD_BUTTON_DOWN,	KEY_DOWN }
+/* GameCube controller */
+static const btn_map gc_map[] = {
+	{ PAD_BUTTON_START,	'z' },		/* Home menu (Start alone) */
+	{ PAD_BUTTON_A,		'a' },		/* Pause/Play, or Select in menus */
+	{ PAD_BUTTON_B,		'b' },		/* Back/Cancel in menus */
+	{ PAD_BUTTON_Y,		's' },		/* Subtitles on/off */
+	{ PAD_TRIGGER_L,	'l' },		/* Scene back */
+	{ PAD_TRIGGER_R,	'r' },		/* Scene forward */
+	{ PAD_BUTTON_LEFT,	KEY_LEFT },	/* Fast back, or Left in menus */
+	{ PAD_BUTTON_RIGHT,	KEY_RIGHT },	/* Fast forward, or Right in menus */
+	{ PAD_BUTTON_UP,	KEY_UP },	/* Up in menus */
+	{ PAD_BUTTON_DOWN,	KEY_DOWN }	/* Down in menus */
 };
 
-static const pad_map pad_maps_mod[] = {
-	{ PAD_BUTTON_A,		WPAD_BUTTON_A,		'A' },
-	{ PAD_BUTTON_B,		WPAD_BUTTON_B,		'B' },
-	{ PAD_BUTTON_X,		WPAD_BUTTON_1,		'X' },
-	{ PAD_BUTTON_START,	WPAD_BUTTON_HOME,	'Z' },
-	{ PAD_TRIGGER_L,	WPAD_BUTTON_MINUS,	'L' },
-	{ PAD_TRIGGER_R,	WPAD_BUTTON_PLUS,	'R' },
-	{ PAD_BUTTON_LEFT,	WPAD_BUTTON_LEFT,	KEY_KP4 },
-	{ PAD_BUTTON_RIGHT,	WPAD_BUTTON_RIGHT,	KEY_KP6 },
-	{ PAD_BUTTON_UP,	WPAD_BUTTON_UP,		KEY_KP8 },
-	{ PAD_BUTTON_DOWN,	WPAD_BUTTON_DOWN,	KEY_KP2 }
+#ifdef HW_RVL
+/* Wii Remote (upright, no expansion) */
+static const btn_map wiimote_map[] = {
+	{ WPAD_BUTTON_HOME,	'z' },		/* Home menu */
+	{ WPAD_BUTTON_A,	'a' },		/* Pause/Play, or Select in menus */
+	{ WPAD_BUTTON_B,	'b' },		/* Back/Cancel in menus */
+	{ WPAD_BUTTON_1,	's' },		/* Subtitles on/off */
+	{ WPAD_BUTTON_MINUS,	'l' },		/* Scene back */
+	{ WPAD_BUTTON_PLUS,	'r' },		/* Scene forward */
+	{ WPAD_BUTTON_LEFT,	KEY_LEFT },	/* Fast back, or Left in menus */
+	{ WPAD_BUTTON_RIGHT,	KEY_RIGHT },	/* Fast forward, or Right in menus */
+	{ WPAD_BUTTON_UP,	KEY_UP },	/* Up in menus */
+	{ WPAD_BUTTON_DOWN,	KEY_DOWN }	/* Down in menus */
 };
+
+/* DS4 via fakemote default mode (WPAD_EXP_NUNCHUK):
+ * Cross=A, Circle=B, Triangle=1, Options=+, PS=HOME, L1=C, R1=Z */
+static const btn_map ds4_nunchuk_map[] = {
+	{ WPAD_BUTTON_HOME,		'z' },		/* PS: Home menu */
+	{ WPAD_BUTTON_A,		'a' },		/* Cross / Touchpad: Pause/Play or Select */
+	{ WPAD_BUTTON_PLUS,		'p' },		/* Options: Pause/Play during playback */
+	{ WPAD_BUTTON_B,		'b' },		/* Circle: Back/Cancel in menus */
+	{ WPAD_BUTTON_1,		's' },		/* Triangle: Subtitles on/off */
+	{ WPAD_NUNCHUK_BUTTON_C,	'l' },		/* L1: Scene back */
+	{ WPAD_NUNCHUK_BUTTON_Z,	'r' },		/* R1: Scene forward */
+	{ WPAD_BUTTON_LEFT,		KEY_LEFT },	/* D-pad Left: Fast back / Left */
+	{ WPAD_BUTTON_RIGHT,		KEY_RIGHT },	/* D-pad Right: Fast forward / Right */
+	{ WPAD_BUTTON_UP,		KEY_UP },	/* D-pad Up */
+	{ WPAD_BUTTON_DOWN,		KEY_DOWN }	/* D-pad Down */
+};
+
+/* DS4 via fakemote Classic mode (WPAD_EXP_CLASSIC):
+ * Cross=B, Circle=A, Triangle=X, Options=+, PS=HOME, L1=L, R1=R, L2=ZL, R2=ZR */
+static const btn_map ds4_classic_map[] = {
+	{ WPAD_CLASSIC_BUTTON_HOME,	'z' },		/* PS: Home menu */
+	{ WPAD_CLASSIC_BUTTON_B,	'a' },		/* Cross: Pause/Play or Select */
+	{ WPAD_CLASSIC_BUTTON_PLUS,	'p' },		/* Options: Pause/Play during playback */
+	{ WPAD_CLASSIC_BUTTON_A,	'b' },		/* Circle: Back/Cancel in menus */
+	{ WPAD_CLASSIC_BUTTON_X,	's' },		/* Triangle: Subtitles on/off */
+	{ WPAD_CLASSIC_BUTTON_FULL_L,	'l' },		/* L1: Scene back */
+	{ WPAD_CLASSIC_BUTTON_FULL_R,	'r' },		/* R1: Scene forward */
+	{ WPAD_CLASSIC_BUTTON_ZL,	'[' },		/* L2: Fast back */
+	{ WPAD_CLASSIC_BUTTON_ZR,	']' },		/* R2: Fast forward */
+	{ WPAD_CLASSIC_BUTTON_LEFT,	KEY_LEFT },	/* D-pad Left: Fast back / Left */
+	{ WPAD_CLASSIC_BUTTON_RIGHT,	KEY_RIGHT },	/* D-pad Right: Fast forward / Right */
+	{ WPAD_CLASSIC_BUTTON_UP,	KEY_UP },	/* D-pad Up */
+	{ WPAD_CLASSIC_BUTTON_DOWN,	KEY_DOWN }	/* D-pad Down */
+};
+
+#define STICK_SLOTS (PAD_CHANMAX + WPAD_MAX_WIIMOTES)
+#else
+#define STICK_SLOTS PAD_CHANMAX
+#endif
+
+static int stick_last_dir[STICK_SLOTS];
+static u64 stick_next_repeat_ms[STICK_SLOTS];
+
+static void put_key(int key);
+
+static void emit_buttons(u32 down, const btn_map *map, int count)
+{
+	for (int i = 0; i < count; i++) {
+		if (down & map[i].btn)
+			put_key(map[i].key);
+	}
+}
+
+/* Analog stick navigation for DVD and Home menus (inactive during movie playback). */
+static void handle_menu_stick(int slot, float nx, float ny, u64 now_ms, bool menu_active)
+{
+	int dir = 0;
+
+	if (menu_active) {
+		float ax = fabsf(nx);
+		float ay = fabsf(ny);
+		if (ax > 0.5f || ay > 0.5f) {
+			if (ax >= ay)
+				dir = (nx > 0.0f) ? KEY_RIGHT : KEY_LEFT;
+			else
+				dir = (ny > 0.0f) ? KEY_UP : KEY_DOWN;
+		}
+	}
+
+	if (dir == 0) {
+		stick_last_dir[slot] = 0;
+		return;
+	}
+
+	if (dir != stick_last_dir[slot]) {
+		stick_last_dir[slot] = dir;
+		stick_next_repeat_ms[slot] = now_ms + STICK_REPEAT_INITIAL_MS;
+		put_key(dir);
+	} else if (now_ms >= stick_next_repeat_ms[slot]) {
+		stick_next_repeat_ms[slot] = now_ms + STICK_REPEAT_RATE_MS;
+		put_key(dir);
+	}
+}
+
+#ifdef HW_RVL
+static void normalize_wpad_stick(const joystick_t *js, float *nx, float *ny, float fallback_half)
+{
+	float cx = js->center.x ? (float)js->center.x : fallback_half;
+	float cy = js->center.y ? (float)js->center.y : fallback_half;
+	float hx = (js->max.x > js->center.x) ? (float)(js->max.x - js->center.x) : fallback_half;
+	float hy = (js->max.y > js->center.y) ? (float)(js->max.y - js->center.y) : fallback_half;
+	if (hx < 1.0f) hx = fallback_half;
+	if (hy < 1.0f) hy = fallback_half;
+	*nx = ((float)js->pos.x - cx) / hx;
+	*ny = ((float)js->pos.y - cy) / hy;
+}
+#endif
 
 
 void get_screen_size()
@@ -199,12 +297,45 @@ int getch2_internal(void)
 }
 #endif
 
-/* In DVD mode HOME opens the Resume/Exit dialog instead of sending a key. */
+#ifdef HW_RVL
+/*
+ * DVD mode controller plan: only the listed buttons do anything, everything
+ * else is dropped so it can't trigger MPlayer's built-in key bindings.
+ *   Home menu / disc menu: D-pad (and stick), Select (a), Back (b), Home (z)
+ *   Playback: Pause/Play (a, p), fast back/forward (LEFT/RIGHT, [ ]),
+ *             scene back/forward (l, r), subtitles (s), Home (z)
+ */
+static bool dvd_key_allowed(int key)
+{
+	if (vf_menu_is_shown() || mplayer_in_dvdnav_menu()) {
+		switch (key) {
+			case KEY_UP: case KEY_DOWN: case KEY_LEFT: case KEY_RIGHT:
+			case 'a': case 'b':
+				return true;
+		}
+		return false;
+	}
+	
+	switch (key) {
+		case 'a': case 'p':
+		case KEY_LEFT: case KEY_RIGHT: case '[': case ']':
+		case 'l': case 'r':
+		case 's':
+			return true;
+	}
+	return false;
+}
+#endif
+
+/* In DVD mode HOME opens the Home menu instead of sending a key. */
 static void put_key(int key)
 {
 #ifdef HW_RVL
-	if (dvd_mode && key == 'z') {
-		plat_home_pressed();
+	if (dvd_mode) {
+		if (key == 'z')
+			plat_home_pressed();
+		else if (dvd_key_allowed(key))
+			mplayer_put_key(key);
 		return;
 	}
 #endif
@@ -224,58 +355,23 @@ void getch2(void)
 	
 	if (getch2_status && (ticks_to_millisecs(curtime - lasttime) > (TB_MSPERSEC / 60)))
 	{
-		float _m_screenleft_shift = m_screenleft_shift;
-		float _m_screenright_shift = m_screenright_shift;
-		float _m_screentop_shift = m_screentop_shift;
-		float _m_screenbottom_shift = m_screenbottom_shift;
+		u64 now_ms = ticks_to_millisecs(curtime);
+#ifdef HW_RVL
+		bool menu_active = vf_menu_is_shown() || mplayer_in_dvdnav_menu();
+#else
+		bool menu_active = false;
+#endif
 		
 		PAD_ScanPads();
 		
 		for (int controller = 0; controller < PAD_CHANMAX; controller++)
 		{
-			u16 held = PAD_ButtonsHeld(controller);
-			pad_map *mapping = pad_maps;
-			
-			if (held & PAD_BUTTON_Y)
-				mapping = pad_maps_mod;
-			
 			u16 down = PAD_ButtonsDown(controller);
-			int counts = sizeof(pad_maps) / sizeof(pad_map);
+			emit_buttons(down, gc_map, sizeof(gc_map) / sizeof(btn_map));
 			
-			for (int counter = 0; counter < counts; counter++)
-			{
-				if (down & mapping[counter].pad)
-					put_key(mapping[counter].key);
-			}
-			
-			if (held & PAD_TRIGGER_Z)
-				reset_screen_position();
-			
-			float joy_x, joy_y;
-			
-			joy_x = PAD_StickX(controller);
-			joy_y = PAD_StickY(controller);
-			
-			if (fabs(joy_x) > PAD_DEADZONE)
-			{
-				m_screenleft_shift -= (joy_x / SCHAR_MAX) / PAD_MODIFIER;
-				m_screenright_shift -= (joy_x / SCHAR_MAX) / PAD_MODIFIER;
-			}
-			
-			if (fabs(joy_y) > PAD_DEADZONE)
-			{
-				m_screentop_shift -= (joy_y / SCHAR_MAX) / PAD_MODIFIER;
-				m_screenbottom_shift -= (joy_y / SCHAR_MAX) / PAD_MODIFIER;
-			}
-			
-			joy_x = PAD_SubStickX(controller);
-			joy_y = PAD_SubStickY(controller);
-			
-			if (fabs(joy_x) > PAD_DEADZONE)
-				m_screenright_shift -= (joy_x / SCHAR_MAX) / PAD_MODIFIER;
-			
-			if (fabs(joy_y) > PAD_DEADZONE)
-				m_screenbottom_shift -= (joy_y / SCHAR_MAX) / PAD_MODIFIER;
+			float joy_x = (float)PAD_StickX(controller) / (float)SCHAR_MAX;
+			float joy_y = (float)PAD_StickY(controller) / (float)SCHAR_MAX;
+			handle_menu_stick(controller, joy_x, joy_y, now_ms, menu_active);
 		}
 		
 #ifdef HW_RVL
@@ -290,107 +386,49 @@ void getch2(void)
 			if (result == WPAD_ERR_NONE)
 			{
 				WPADData *pointer = WPAD_Data(channel);
-				WPADData data = *pointer;		// Wait, what?
+				WPADData data = *pointer;
 				
 				if (battery > 0)
 					battery = (battery + data.battery_level) / 2;
 				else
 					battery = data.battery_level;
 				
-				WPAD_IR(channel, &data.ir);
-				
-				if (data.ir.valid)
-				{
-					//char command[40];			// Not final implementation.
-					//snprintf(command, sizeof(command), "set_mouse_pos %i %i", (int)data.ir.x - IR_OFFSET, (int)data.ir.y - IR_OFFSET);
-					//mp_input_queue_cmd(mp_input_parse_cmd(command));
-				}
-				
-				u32 held = WPAD_ButtonsHeld(channel);
-				pad_map *mapping = pad_maps;
-				
-				if (held & WPAD_BUTTON_2)
-					mapping = pad_maps_mod;
-				
 				u32 down = WPAD_ButtonsDown(channel);
-				int counts = sizeof(pad_maps) / sizeof(pad_map);
-				
-				for (int counter = 0; counter < counts; counter++)
-				{
-					if (down & mapping[counter].wpad)
-						put_key(mapping[counter].key);
-				}
-				
 				WPAD_Expansion(channel, &data.exp);
-				float joy_x, joy_y;
 				
 				switch (expansion)
 				{
-					case EXP_NUNCHUK:
-						if (data.exp.nunchuk.btns_held & NUNCHUK_BUTTON_C)
-							reset_screen_position();
-						
-						bool stretch = data.exp.nunchuk.btns_held & NUNCHUK_BUTTON_Z;
-						
-						joy_x = data.exp.nunchuk.js.pos.x - data.exp.nunchuk.js.center.x;
-						joy_y = data.exp.nunchuk.js.pos.y - data.exp.nunchuk.js.center.y;
-						
-						if (fabs(joy_x) > PAD_DEADZONE)
-						{
-							if (!stretch)
-								m_screenleft_shift -= (joy_x / data.exp.nunchuk.js.center.x) / PAD_MODIFIER;
-							
-							m_screenright_shift -= (joy_x / data.exp.nunchuk.js.center.x) / PAD_MODIFIER;
-						}
-						
-						if (fabs(joy_y) > PAD_DEADZONE)
-						{
-							if (!stretch)
-								m_screentop_shift -= (joy_y / data.exp.nunchuk.js.center.y) / PAD_MODIFIER;
-							
-							m_screenbottom_shift -= (joy_y / data.exp.nunchuk.js.center.y) / PAD_MODIFIER;
-						}
-						
+					case WPAD_EXP_NUNCHUK:
+					{
+						float nx = 0.0f, ny = 0.0f;
+						emit_buttons(down, ds4_nunchuk_map, sizeof(ds4_nunchuk_map) / sizeof(btn_map));
+						normalize_wpad_stick(&data.exp.nunchuk.js, &nx, &ny, 128.0f);
+						handle_menu_stick(PAD_CHANMAX + channel, nx, ny, now_ms, menu_active);
 						break;
-					case EXP_CLASSIC:			// Incomplete.
-						if (data.exp.classic.btns_held & CLASSIC_CTRL_BUTTON_B)
-							reset_screen_position();
-						
-						joy_x = data.exp.classic.rjs.pos.x - data.exp.classic.rjs.center.x;
-						joy_y = data.exp.classic.rjs.pos.y - data.exp.classic.rjs.center.y;
-						
-						if (fabs(joy_x) > PAD_DEADZONE)
-							m_screenright_shift -= (joy_x / data.exp.classic.rjs.center.x) / PAD_MODIFIER;
-						
-						if (fabs(joy_y) > PAD_DEADZONE)
-							m_screenbottom_shift -= (joy_y / data.exp.classic.rjs.center.y) / PAD_MODIFIER;
-						
-						joy_x = data.exp.classic.ljs.pos.x - data.exp.classic.ljs.center.x;
-						joy_y = data.exp.classic.ljs.pos.y - data.exp.classic.ljs.center.y;
-						
-						if (fabs(joy_x) > PAD_DEADZONE)
-							m_screenleft_shift -= (joy_x / data.exp.classic.ljs.center.x) / PAD_MODIFIER;
-						
-						if (fabs(joy_y) > PAD_DEADZONE)
-							m_screentop_shift -= (joy_y / data.exp.classic.ljs.center.y) / PAD_MODIFIER;
-						
+					}
+					case WPAD_EXP_CLASSIC:
+					{
+						float nx = 0.0f, ny = 0.0f;
+						emit_buttons(down, ds4_classic_map, sizeof(ds4_classic_map) / sizeof(btn_map));
+						normalize_wpad_stick(&data.exp.classic.ljs, &nx, &ny, 32.0f);
+						handle_menu_stick(PAD_CHANMAX + channel, nx, ny, now_ms, menu_active);
+						break;
+					}
+					default:
+						emit_buttons(down, wiimote_map, sizeof(wiimote_map) / sizeof(btn_map));
+						stick_last_dir[PAD_CHANMAX + channel] = 0;
 						break;
 				}
+			}
+			else
+			{
+				stick_last_dir[PAD_CHANMAX + channel] = 0;
 			}
 		}
 		
 		double scale = (pow((double)battery, 2) / UCHAR_MAX) / UCHAR_MAX;
 		WPAD_SetIdleTimeout((scale * 240) + 60);
 #endif
-		
-		if ((m_screenleft_shift != _m_screenleft_shift) ||
-			(m_screenright_shift != _m_screenright_shift) ||
-			(m_screentop_shift != _m_screentop_shift) ||
-			(m_screenbottom_shift != _m_screenbottom_shift))
-		{
-			nunchuk_update = true;
-			mpgxUpdateSquare();
-		}
 		
 #ifdef HW_RVL
 		int kb_get = getch2_internal();

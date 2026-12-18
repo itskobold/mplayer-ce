@@ -758,9 +758,6 @@ static void log_exit(const char *where, int rc)
 	log_console_set_file(NULL);
 }
 
-int mplayer_is_paused(void);
-int vf_menu_is_shown(void);
-
 extern int verbose;
 
 void plat_playback_started(void)
@@ -770,9 +767,12 @@ void plat_playback_started(void)
 	verbose = 0;	/* -v was for the startup log only */
 }
 
-/* HOME: pause and open the Resume/Exit dialog, or close it again. */
+/* HOME: pause and open the Home menu (Resume / Return to DVD Menu / Exit),
+   or close it again. Any fast forward / fast back returns to 1x first. */
 void plat_home_pressed(void)
 {
+	mplayer_cancel_trick_play();
+	
 	if (vf_menu_is_shown()) {
 		mp_input_queue_cmd(mp_input_parse_cmd("menu hide"));
 		if (mplayer_is_paused())
@@ -784,7 +784,12 @@ void plat_home_pressed(void)
 	}
 }
 
-/* 1 = A/Start, -1 = B/HOME (or power/reset), 0 = nothing pressed. */
+/*
+ * 1 = Select, -1 = Back/Home (or power/reset), 0 = nothing pressed.
+ * Same buttons as the menus: Wii Remote A / B / HOME, GameCube A / B / Start,
+ * DS4 (fakemote) Cross / Circle / PS. In fakemote's Classic mode Cross is
+ * Classic B and Circle is Classic A.
+ */
 static int poll_buttons(void)
 {
 	u32 wdown = 0, pdown = 0;
@@ -799,10 +804,10 @@ static int poll_buttons(void)
 	
 	if (power_pressed || reset_pressed)
 		return -1;
-	if ((wdown & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) || (pdown & (PAD_BUTTON_A | PAD_BUTTON_START)))
+	if ((wdown & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_B)) || (pdown & PAD_BUTTON_A))
 		return 1;
-	if ((wdown & (WPAD_BUTTON_B | WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_B | WPAD_CLASSIC_BUTTON_HOME)) ||
-		(pdown & PAD_BUTTON_B))
+	if ((wdown & (WPAD_BUTTON_B | WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_A | WPAD_CLASSIC_BUTTON_HOME)) ||
+		(pdown & (PAD_BUTTON_B | PAD_BUTTON_START)))
 		return -1;
 	return 0;
 }

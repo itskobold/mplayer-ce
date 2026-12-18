@@ -459,7 +459,10 @@ static int control(stream_t *stream, int cmd, void* arg) {
     }
     case STREAM_CTRL_SEEK_TO_TIME:
     {
-      uint64_t tm = (uint64_t) (*((double*)arg) * 90000);
+      double t = *((double*)arg);
+      uint64_t tm;
+      if (t < 0.0) t = 0.0;
+      tm = (uint64_t)(t * 90000.0);
       if(dvdnav_time_search(priv->dvdnav, tm) == DVDNAV_STATUS_OK)
         return 1;
       break;
@@ -650,6 +653,8 @@ void mp_dvdnav_handle_input(stream_t *stream, int cmd, int *button) {
       break;
     case MP_CMD_DVDNAV_MENU:
       status = dvdnav_menu_call(nav,DVD_MENU_Root);
+      if (status != DVDNAV_STATUS_OK) /* some discs only have a title menu */
+        status = dvdnav_menu_call(nav,DVD_MENU_Title);
       break;
     case MP_CMD_DVDNAV_PREVMENU: {
       int title=0, part=0;

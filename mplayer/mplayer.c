@@ -198,6 +198,17 @@ int mplayer_is_paused(void)
 
 /* -1: unknown, 0: movie playing, 1: disc menu with buttons on screen */
 static int dvdnav_menu_section = -1;
+
+int mplayer_in_dvdnav_menu(void)
+{
+	return dvdnav_menu_section == 1;
+}
+
+/* Trick play (fast forward / fast back), see mplayer_trick_play() */
+static int trick_speed = 0;		/* +2/+5/+10 forward, -2/-5/-10 back, 0 off */
+static double trick_pos = 0;		/* title position the scan has reached */
+static unsigned int trick_last_ms = 0;	/* when trick_pos was last advanced */
+static int trick_frame_shown = 0;	/* a frame was shown since the last jump */
 #endif
 
 int fixed_vo=1;
@@ -3115,6 +3126,135 @@ static int seek(MPContext *mpctx, double amount, int style)
     current_module = NULL;
     return 0;
 }
+
+#ifdef GEKKO
+/*
+ * Trick play. MPlayer can't play backwards and the Wii can't decode DVD
+ * MPEG-2 at 10x, so scanning jumps through the title instead: every
+ * TRICK_STEP_MS the target position moves on by speed * elapsed time and we
+ * seek there, once at least one frame of the previous jump has been shown.
+ * Audio is silenced while scanning.
+ */
+#define TRICK_STEP_MS 500
+
+static double trick_current_pos(void)
+{
+	double pos = 0;
+	if (mpctx->stream &&
+	    stream_control(mpctx->stream, STREAM_CTRL_GET_CURRENT_TIME, &pos) != STREAM_UNSUPPORTED &&
+	    pos >= 0)
+		return pos;
+	if (mpctx->demuxer && mpctx->demuxer->stream_pts != MP_NOPTS_VALUE)
+		return mpctx->demuxer->stream_pts;
+	if (mpctx->sh_video)
+		return mpctx->sh_video->pts;
+	return 0;
+}
+
+static void trick_osd(void)
+{
+	set_osd_msg(OSD_MSG_SPEED, 1, 0, "%s %dx", trick_speed > 0 ? ">>" : "<<",
+		trick_speed > 0 ? trick_speed : -trick_speed);
+}
+
+int mplayer_trick_play_active(void)
+{
+	return trick_speed != 0;
+}
+
+void mplayer_cancel_trick_play(void)
+{
+	if (!trick_speed)
+		return;
+	trick_speed = 0;
+	ao_gekko_set_mute(0);
+	rm_osd_msg(OSD_MSG_SPEED);
+}
+
+/* dir > 0: fast forward, dir < 0: fast back. Pressing the same direction
+   again steps 2x -> 5x -> 10x -> 1x, the other direction starts at 2x. */
+void mplayer_trick_play(int dir)
+{
+	int speed;
+
+	if (!dir || !mpctx->demuxer || !mpctx->demuxer->seekable || !mpctx->sh_video ||
+	    dvdnav_menu_section == 1) {
+		mplayer_cancel_trick_play();
+		return;
+	}
+
+	if (trick_speed == 0 || (trick_speed > 0) != (dir > 0))
+		speed = 2;
+	else {
+		switch (trick_speed > 0 ? trick_speed : -trick_speed) {
+			case 2:  speed = 5; break;
+			case 5:  speed = 10; break;
+			default: speed = 0; break;
+		}
+	}
+
+	if (!speed) {
+		mplayer_cancel_trick_play();
+		set_osd_msg(OSD_MSG_SPEED, 1, osd_duration, "Play 1x");
+		return;
+	}
+
+	if (!trick_speed) {
+		trick_pos = trick_current_pos();
+		trick_last_ms = GetTimerMS();
+		trick_frame_shown = 1;
+		ao_gekko_set_mute(1);
+	}
+	trick_speed = dir > 0 ? speed : -speed;
+	trick_osd();
+}
+
+/* Called once per main loop pass; may queue a seek for the seek code below. */
+static void trick_play_update(int blit_frame)
+{
+	unsigned int now, elapsed;
+	double length = 0;
+
+	if (!trick_speed)
+		return;
+
+	if (dvdnav_menu_section == 1 || mpctx->eof) {
+		mplayer_cancel_trick_play();
+		return;
+	}
+
+	if (blit_frame)
+		trick_frame_shown = 1;
+
+	now = GetTimerMS();
+	elapsed = now - trick_last_ms;
+	if (elapsed < TRICK_STEP_MS || !trick_frame_shown)
+		return;
+
+	trick_last_ms = now;
+	trick_pos += trick_speed * (elapsed / 1000.0);
+
+	if (trick_pos <= 0) {
+		/* reached the start of the title: play on from there */
+		trick_pos = 0;
+		mplayer_cancel_trick_play();
+		set_osd_msg(OSD_MSG_SPEED, 1, osd_duration, "Play 1x");
+	} else if (stream_control(mpctx->stream, STREAM_CTRL_GET_TIME_LENGTH, &length) != STREAM_UNSUPPORTED &&
+	           length > 0 && trick_pos >= length - 1.0) {
+		/* about to run off the end: let the title finish normally */
+		mplayer_cancel_trick_play();
+		return;
+	} else {
+		trick_osd();
+	}
+
+	trick_frame_shown = 0;
+	edl_decision = 1;		/* no position bar for these seeks */
+	abs_seek_pos = SEEK_ABSOLUTE;
+	rel_seek_secs = trick_pos;
+}
+#endif
+
 static int error_playing;
 
 /* This preprocessor directive is a hack to generate a mplayer-nomain.o object
@@ -4523,6 +4663,8 @@ if(auto_quality>0){
         pause while the movie plays (see input.conf) */
      int in_menu = mp_dvdnav_is_menu(mpctx->stream);
      if (in_menu != dvdnav_menu_section) {
+       if (in_menu)
+         mplayer_cancel_trick_play();
        dvdnav_menu_section = in_menu;
        mp_input_set_section(in_menu ? "dvdnav" : NULL);
      }
@@ -4605,6 +4747,7 @@ if(step_sec>0) {
 	}
 	//if (mpctx->sh_audio && mpctx->mixer.muted)mixer_mute(&mpctx->mixer);
   }
+  trick_play_update(blit_frame);
 #endif
 
 //================= Keyboard events, SEEKing ====================
@@ -4765,6 +4908,7 @@ if(ass_library)
 #endif
 
 #ifdef GEKKO
+mplayer_cancel_trick_play();
 if (mpctx->sh_audio) mpctx->audio_out->reset();
 
 if(mpctx->eof == PT_NEXT_SRC || mpctx->eof == PT_STOP /*|| mpctx->eof == PT_NEXT_ENTRY*/ || error_playing)

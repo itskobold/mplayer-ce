@@ -1039,7 +1039,11 @@ inline static void vo_update_text_sub(mp_osd_obj_t* obj,int dxs,int dys){
 
 }
 
-inline static void vo_update_spudec_sub(mp_osd_obj_t* obj, int dxs, int dys)
+#ifdef GEKKO
+extern int mplayer_in_dvdnav_menu(void);
+#endif
+
+static inline void vo_update_spudec_sub(mp_osd_obj_t* obj, int dxs, int dys)
 {
   unsigned int bbox[4];
   spudec_calc_bbox(vo_spudec, dxs, dys, bbox);
@@ -1172,7 +1176,11 @@ static int vo_update_osd_ext(int dxs,int dys, int left_border, int top_border,
 	    vo_update_text_progbar(obj,dxs,dys);
 	    break;
 	case OSDTYPE_SPU:
-	    if(sub_visibility && vo_spudec && spudec_visible(vo_spudec)){
+	    if((sub_visibility
+#ifdef GEKKO
+	        || mplayer_in_dvdnav_menu()
+#endif
+	       ) && vo_spudec && spudec_visible(vo_spudec)){
 	        vo_update_spudec_sub(obj, dxs, dys);
 		obj->flags|=OSDFLAG_VISIBLE|OSDFLAG_CHANGED;
 	    }

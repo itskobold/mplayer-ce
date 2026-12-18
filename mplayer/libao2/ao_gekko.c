@@ -79,7 +79,17 @@ static s32 snd_mode = CONF_SOUND_STEREO;
 static s32 led_mode = CONF_LED_OFF;
 
 static st_mem2_area *ao_area = NULL;
-static ao_control_vol_t volume = { 0x8E, 0x8E };
+
+/* No volume control: the AVE always stays at the standard Wii output level
+   (0x8E, what libogc boots with and what games and channels use). */
+#define AVE_STANDARD_VOLUME 0x8E
+
+static volatile int muted = 0;
+
+void ao_gekko_set_mute(int mute)
+{
+	muted = mute ? 1 : 0;
+}
 
 
 static void switch_buffers()
@@ -109,22 +119,10 @@ static int control(int cmd, void *arg)
 		case AOCONTROL_GET_VOLUME:
 		case AOCONTROL_SET_VOLUME:
 		{
+			/* Volume control removed: output stays at AVE_STANDARD_VOLUME. */
 			ao_control_vol_t *vol = (ao_control_vol_t *)arg;
-			
-			if (cmd == AOCONTROL_SET_VOLUME)
-			{
-				volume.left = vol->left * 2.55;
-				volume.right = vol->right * 2.55;
-				
-				if (snd_mode == CONF_SOUND_MONO)
-					volume.left = volume.right = (volume.left + volume.right) / 2;
-				
-				AVE_SetVolume(clamp(ceil(volume.right), 0x00, 0xFF), clamp(ceil(volume.left), 0x00, 0xFF));
-			}
-			
-			vol->left = volume.left / 2.55;
-			vol->right = volume.right / 2.55;
-			
+			vol->left = 100.0f;
+			vol->right = 100.0f;
 			return CONTROL_OK;
 		}
 		default:
@@ -139,6 +137,8 @@ static int init(int rate, int channels, int format, int flags)
 	AUDIO_Init(NULL);
 	AUDIO_SetDSPSampleRate(quality ? AI_SAMPLERATE_48KHZ : AI_SAMPLERATE_32KHZ);
 	AUDIO_RegisterDMACallback(switch_buffers);
+	AVE_SetVolume(AVE_STANDARD_VOLUME, AVE_STANDARD_VOLUME);
+	muted = 0;
 	
 	ao_data.channels = clamp(channels, 2, 6);
 	
@@ -290,6 +290,9 @@ static int play(void *data, int len, int flags)
 			
 			int cws = counter * HW_CHANNELS;
 			
+			if (muted)
+				left = right = 0;
+			
 			destination[cws] = clamp(right, SHRT_MIN, SHRT_MAX);
 			destination[cws + 1] = clamp(left, SHRT_MIN, SHRT_MAX);
 		}
@@ -341,7 +344,7 @@ static float get_delay(void)
 					average = (average + value) / 2;
 			}
 			
-			double level = (fabs((average + reference) / 2) * (((volume.left + volume.right) / 2) / 0xFF)) * ((float)led_mode / 2);
+			double level = fabs((average + reference) / 2) * ((float)led_mode / 2);
 			WIILIGHT_SetLevel(clamp(level * UCHAR_MAX, 0x00, 0xFF));
 			
 			last = current;
