@@ -53,16 +53,9 @@ static inline int _private_gettimeofday( struct timeval *tv, void *tz )
 #include <io.h> /* read() */
 #define lseek64 _lseeki64
 
-#elif defined(GEKKO)
-
-#include <ogc/mutex.h>
-typedef mutex_t pthread_mutex_t;
-#define pthread_mutex_init(a, b) LWP_MutexInit(a, false)
-#define pthread_mutex_lock(a)    LWP_MutexLock(*a)
-#define pthread_mutex_unlock(a)  LWP_MutexUnlock(*a)
-#define pthread_mutex_destroy(a) LWP_MutexDestroy(*a)
-
 #else
+
+/* GEKKO: newlib provides pthreads on top of libogc's LWP threads */
 
 #include <pthread.h>
 

@@ -32,5 +32,7 @@ void log_console_init(GXRModeObj *vmode, u16 logsize);
 void log_console_deinit(void);
 void log_console_enable_log(bool enable);
 void log_console_enable_video(bool enable);
+void log_console_set_file(const char *path);
+void log_console_file_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #endif

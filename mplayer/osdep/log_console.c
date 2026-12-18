@@ -28,6 +28,9 @@ distribution.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "log_console.h"
 
@@ -40,6 +43,42 @@ static u16 log_next = 0;
 static bool log_active = true;
 static bool video_active = true;
 static mutex_t console_mutex = 0;
+static int log_fd = -1;	/* optional log file, synced on every write */
+
+static void log_file_write(const char *ptr, int len) {
+	if (log_fd >= 0 && len > 0) {
+		write(log_fd, ptr, len);
+		fsync(log_fd);
+	}
+}
+
+/* Mirror all console output (and log_console_file_printf) to a file.
+ * NULL closes it. The file survives log_console_init/deinit. */
+void log_console_set_file(const char *path) {
+	if (log_fd >= 0) {
+		fsync(log_fd);
+		close(log_fd);
+		log_fd = -1;
+	}
+	if (path)
+		log_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+}
+
+/* Write to the log file only, not the screen. */
+void log_console_file_printf(const char *fmt, ...) {
+	char buf[512];
+	va_list ap;
+	int len;
+
+	if (log_fd < 0)
+		return;
+	va_start(ap, fmt);
+	len = vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	if (len > (int)sizeof(buf) - 1)
+		len = sizeof(buf) - 1;
+	log_file_write(buf, len);
+}
 
 static int __out_write(struct _reent *r, int fd, const char *ptr, int len) {
 	u32 level;
@@ -60,6 +99,8 @@ static int __out_write(struct _reent *r, int fd, const char *ptr, int len) {
 			log_next = l;
 		}
 	}
+
+	log_file_write(ptr, len);
 
 	if (gecko) {
 		level = IRQ_Disable();

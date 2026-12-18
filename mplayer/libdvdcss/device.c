@@ -57,6 +57,7 @@
 
 #ifdef GEKKO
 #    include <di/di.h>
+#    include <ogc/cache.h>
 #    include <malloc.h>
 #    include "osdep/plat_gekko.h"
 #endif
@@ -1172,56 +1173,76 @@ static int di_seek(dvdcss_t dvdcss, int i_blocks) {
 	return dvdcss->i_pos;
 }
 
-static int di_read(dvdcss_t dvdcss, void *buffer, int blocks) {
-	void *bfr;
-	int ret;
+/*
+ * All DI reads go through a static buffer: it is 32-byte aligned and in MEM1
+ * (.bss), which the drive's DMA can always reach, wherever the caller's
+ * buffer lives. With AHB access libdi drives the hardware directly and
+ * returns 1 (not a negative value) for a failed read, so test for != 0.
+ */
+#define DI_BOUNCE_BLOCKS 32
+static unsigned char di_bounce[DI_BOUNCE_BLOCKS * DVDCSS_BLOCK_SIZE]
+	__attribute__((aligned(32)));
 
-	bfr = memalign(32, blocks * DVDCSS_BLOCK_SIZE);
-	if (bfr == NULL) {
-		print_debug(dvdcss, "DI: can't allocate %d bytes",
-					blocks * DVDCSS_BLOCK_SIZE);
-		return -1;
-	}
+static int di_reads_logged = 0;
+
+static int di_read_blocks(dvdcss_t dvdcss, unsigned char *dst, int blocks) {
+	int pos = dvdcss->i_pos;
 
 	DVDGekkoTick(true);
 
-	ret = DI_ReadDVD(bfr, blocks, dvdcss->i_pos);
+	while (blocks > 0) {
+		int n = blocks > DI_BOUNCE_BLOCKS ? DI_BOUNCE_BLOCKS : blocks;
+		int ret = DI_ReadDVD(di_bounce, n, pos);
 
-	if (ret < 0) {
-		print_debug(dvdcss, "DI: read failed with %d", ret);
-		free(bfr);
-		return -1;
+		if (ret != 0)	/* one retry: drives can fail a read while spinning up */
+			ret = DI_ReadDVD(di_bounce, n, pos);
+		if (ret != 0) {
+			print_debug(dvdcss, "DI: read of %d blocks at %d failed with %d (status 0x%x)",
+						n, pos, ret, DI_GetStatus());
+			return -1;
+		}
+
+		/* drop any cache lines fetched while the DMA was running */
+		DCInvalidateRange(di_bounce, n * DVDCSS_BLOCK_SIZE);
+		if (di_reads_logged < 12) {
+			di_reads_logged++;
+			print_debug(dvdcss, "DI: read %d blocks at %d: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+						n, pos, di_bounce[0], di_bounce[1], di_bounce[2], di_bounce[3],
+						di_bounce[4], di_bounce[5], di_bounce[6], di_bounce[7],
+						di_bounce[8], di_bounce[9], di_bounce[10], di_bounce[11]);
+		}
+		memcpy(dst, di_bounce, n * DVDCSS_BLOCK_SIZE);
+		dst += n * DVDCSS_BLOCK_SIZE;
+		pos += n;
+		blocks -= n;
 	}
 
-	dvdcss->i_pos += blocks;
-	memcpy(buffer, bfr, blocks * DVDCSS_BLOCK_SIZE);
-	free(bfr);
+	return 0;
+}
 
+static int di_read(dvdcss_t dvdcss, void *buffer, int blocks) {
+	if (di_read_blocks(dvdcss, buffer, blocks) < 0)
+		return -1;
+
+	dvdcss->i_pos += blocks;
 	return blocks;
 }
 
 static int di_readv(dvdcss_t dvdcss, struct iovec *iov, int iovcnt) {
-	int len;
+	int len = 0;
 	int i;
-	int ret;
-	void *bfr, *ptr;
+	unsigned char *bfr, *ptr;
 
-	len = 0;
 	for (i = 0; i < iovcnt; ++i)
 		len += iov[i].iov_len;
 
-	bfr = memalign(32, len);
+	bfr = malloc(len);
 	if (bfr == NULL) {
-		print_debug(dvdcss, "DI: can't allocate %d bytes",
-					len * DVDCSS_BLOCK_SIZE);
+		print_debug(dvdcss, "DI: can't allocate %d bytes", len);
 		return -1;
 	}
 
-	DVDGekkoTick(true);
-
-	ret = DI_ReadDVD(bfr, len / DVDCSS_BLOCK_SIZE, dvdcss->i_pos);
-	if (ret < 0) {
-		print_debug( dvdcss, "DI: readv failed with %d", ret);
+	if (di_read_blocks(dvdcss, bfr, len / DVDCSS_BLOCK_SIZE) < 0) {
 		free(bfr);
 		return -1;
 	}
@@ -1235,7 +1256,7 @@ static int di_readv(dvdcss_t dvdcss, struct iovec *iov, int iovcnt) {
 	dvdcss->i_pos += len / DVDCSS_BLOCK_SIZE;
 	free(bfr);
 
-	return len;
+	return len / DVDCSS_BLOCK_SIZE;
 }
 #endif
 

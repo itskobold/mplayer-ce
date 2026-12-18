@@ -44,6 +44,8 @@
 static struct vf_priv_s* st_priv = NULL;
 
 static mp_image_t* pause_mpi = NULL;
+static int pause_w = 0, pause_h = 0;
+static unsigned int pause_fmt = 0;
 static int go2pause = 0;
 /// if nonzero display menu at startup
 int menu_startup = 0;
@@ -63,6 +65,10 @@ void clear_pause_mpi()
 
 void vf_menu_pause_update(struct vf_instance *vf) {
   const vo_functions_t *video_out = mpctx_get_video_out(vf->priv->current->ctx);
+  if(!pause_mpi && pause_w > 0 && pause_h > 0 && pause_fmt) {
+    pause_mpi = alloc_mpi(pause_w, pause_h, pause_fmt);
+    if(pause_mpi) clear_mpi(pause_mpi);
+  }
   if(pause_mpi) {
     put_image(vf,pause_mpi, MP_NOPTS_VALUE);
     // Don't draw the osd atm
@@ -144,6 +150,11 @@ static int key_cb(int code) {
 menu_t * get_vf_menu()
 {
 	return st_priv->current;
+}
+
+int vf_menu_is_shown(void)
+{
+	return st_priv && st_priv->current && st_priv->current->show;
 }
 static int put_image(struct vf_instance *vf, mp_image_t *mpi, double pts){
   mp_image_t *dmpi = NULL;
@@ -234,6 +245,9 @@ static int config(struct vf_instance *vf, int width, int height, int d_width, in
   }
   */
 #endif
+  pause_w = width;
+  pause_h = height;
+  pause_fmt = outfmt;
   if(outfmt == IMGFMT_MPEGPES)
     vf->priv->passthrough = 1;
   return vf_next_config(vf,width,height,d_width,d_height,flags,outfmt);

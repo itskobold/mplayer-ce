@@ -14,6 +14,12 @@ bool DVDGekkoMount();
 void plat_init(int *argc, char **argv[]);
 void plat_deinit(int rc);
 
+#ifdef HW_RVL
+extern bool dvd_mode;
+void plat_playback_started(void);
+void plat_home_pressed(void);
+#endif
+
 #endif
 
 #endif

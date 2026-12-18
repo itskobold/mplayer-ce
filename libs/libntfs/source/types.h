@@ -112,6 +112,9 @@ typedef enum {
 	ONE = 1,
 #endif
 } BOOL;
+#else
+/* BOOL/TRUE/FALSE used to come from libogc's gctypes.h */
+#include <gcbool.h>
 #endif /* GEKKO */
 #endif /* defined _WINDEF_H */
 

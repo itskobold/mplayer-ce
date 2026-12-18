@@ -136,8 +136,12 @@ void getch2_disable()
 #ifdef HW_RVL
 	if (getch2_status)
 	{
-		WPAD_Disconnect(WPAD_CHAN_ALL);
-		WPAD_Shutdown();
+		/* DVD mode still needs the Wiimote for its exit screen; WPAD can't
+		 * be restarted after WPAD_Shutdown(), so plat_deinit shuts it down. */
+		if (!dvd_mode) {
+			WPAD_Disconnect(WPAD_CHAN_ALL);
+			WPAD_Shutdown();
+		}
 		
 		KEYBOARD_Deinit();
 		//MOUSE_Deinit();
@@ -195,6 +199,18 @@ int getch2_internal(void)
 }
 #endif
 
+/* In DVD mode HOME opens the Resume/Exit dialog instead of sending a key. */
+static void put_key(int key)
+{
+#ifdef HW_RVL
+	if (dvd_mode && key == 'z') {
+		plat_home_pressed();
+		return;
+	}
+#endif
+	mplayer_put_key(key);
+}
+
 void getch2(void)
 {
 	if (reset_pressed || power_pressed)
@@ -229,7 +245,7 @@ void getch2(void)
 			for (int counter = 0; counter < counts; counter++)
 			{
 				if (down & mapping[counter].pad)
-					mplayer_put_key(mapping[counter].key);
+					put_key(mapping[counter].key);
 			}
 			
 			if (held & PAD_TRIGGER_Z)
@@ -302,7 +318,7 @@ void getch2(void)
 				for (int counter = 0; counter < counts; counter++)
 				{
 					if (down & mapping[counter].wpad)
-						mplayer_put_key(mapping[counter].key);
+						put_key(mapping[counter].key);
 				}
 				
 				WPAD_Expansion(channel, &data.exp);

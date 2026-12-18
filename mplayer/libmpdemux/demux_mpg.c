@@ -31,6 +31,9 @@
 
 #include "libmpcodecs/dec_audio.h"
 #include "stream/stream.h"
+#ifdef CONFIG_DVDNAV
+#include "stream/stream_dvdnav.h"
+#endif
 #include "demuxer.h"
 #include "parse_es.h"
 #include "stheader.h"
@@ -483,12 +486,29 @@ static int demux_mpg_read_packet(demuxer_t *demux,int id){
             mp_msg(MSGT_DEMUX,MSGL_V,"==> Found subtitle: %d\n",aid);
         }
 
-        if(demux->sub->id > -1)
-          demux->sub->id &= 0x1F;
-        if(!dvdsub_lang && demux->sub->id == -1)
-          demux->sub->id = aid;
-        if(demux->sub->id==aid){
-            ds=demux->sub;
+#ifdef CONFIG_DVDNAV
+        if(demux->stream->type == STREAMTYPE_DVDNAV) {
+          if(mp_dvdnav_is_menu_spu(demux->stream, aid)) {
+            ds = demux->sub;
+            if(!ds->sh) ds->sh = demux->s_streams[aid];
+          } else {
+            if(demux->sub->id > -1)
+              demux->sub->id &= 0x1F;
+            if(!dvdsub_lang && demux->sub->id == -1)
+              demux->sub->id = aid;
+            if(demux->sub->id==aid)
+              ds=demux->sub;
+          }
+        } else
+#endif
+        {
+          if(demux->sub->id > -1)
+            demux->sub->id &= 0x1F;
+          if(!dvdsub_lang && demux->sub->id == -1)
+            demux->sub->id = aid;
+          if(demux->sub->id==aid){
+              ds=demux->sub;
+          }
         }
       } else if((aid >= 0x80 && aid <= 0x8F) || (aid >= 0x98 && aid <= 0xAF) || (aid >= 0xC0 && aid <= 0xCF)) {
 
@@ -1103,7 +1123,11 @@ static demuxer_t* demux_mpg_ps_open(demuxer_t* demuxer)
     sh_video=demuxer->video->sh;sh_video->ds=demuxer->video;
 
     if(demuxer->audio->id!=-2) {
-        if(!ds_fill_buffer(demuxer->audio)){
+        if(demuxer->stream->type == STREAMTYPE_DVDNAV) {
+            if(demuxer->audio->sh) {
+                sh_audio=demuxer->audio->sh;sh_audio->ds=demuxer->audio;
+            }
+        } else if(!ds_fill_buffer(demuxer->audio)){
             mp_msg(MSGT_DEMUXER,MSGL_INFO,"MPEG: " MSGTR_MissingAudioStream);
             demuxer->audio->sh=NULL;
         } else {

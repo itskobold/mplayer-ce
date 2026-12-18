@@ -395,12 +395,19 @@ int vm_reset(vm_t *vm, const char *dvdroot) {
   }
   if (vm->vmgi) {
     int i, mask;
+    int allowed = (~(vm->vmgi->vmgi_mat->vmg_category >> 16)) & 0xff;
     fprintf(MSG_OUT, "libdvdnav: DVD disk reports itself with Region mask 0x%08x. Regions:",
       vm->vmgi->vmgi_mat->vmg_category);
     for (i = 1, mask = 1; i <= 8; i++, mask <<= 1)
-      if (((vm->vmgi->vmgi_mat->vmg_category >> 16) & mask) == 0)
+      if (allowed & mask)
         fprintf(MSG_OUT, " %d", i);
     fprintf(MSG_OUT, "\n");
+    if (allowed) {
+      /* Match the disc's first allowed region so Region 2..8 and RCE discs play */
+      (vm->state).registers.SPRM[20] = allowed & -allowed;
+      fprintf(MSG_OUT, "libdvdnav: Player region mask set to 0x%02x\n",
+        (vm->state).registers.SPRM[20]);
+    }
   }
   return 1;
 }
@@ -969,6 +976,31 @@ subp_attr_t vm_get_subp_attr(vm_t *vm, int streamN) {
 
 /* Playback control */
 
+static int pick_random_pg(vm_t *vm) {
+  pgc_t *pgc = (vm->state).pgc;
+  int nr_pg = pgc ? pgc->nr_of_programs : 0;
+  if (nr_pg <= 1)
+    return 1;
+  if (pgc->pg_playback_mode & 0x80) {
+    /* Shuffle mode: pick uniformly among unplayed programs */
+    int unplayed[128];
+    int n = 0, i;
+    int limit = nr_pg < 128 ? nr_pg : 128;
+    for (i = 0; i < limit; i++) {
+      if (!((vm->state).pg_played_mask[i >> 5] & (1U << (i & 31))))
+        unplayed[n++] = i + 1;
+    }
+    if (n == 0) {
+      memset((vm->state).pg_played_mask, 0, sizeof((vm->state).pg_played_mask));
+      for (i = 0; i < limit; i++)
+        unplayed[n++] = i + 1;
+    }
+    return unplayed[rand() % n];
+  }
+  /* Random mode: pick uniformly with replacement */
+  return 1 + (rand() % nr_pg);
+}
+
 static link_t play_PGC(vm_t *vm) {
   link_t link_values;
 
@@ -988,6 +1020,8 @@ static link_t play_PGC(vm_t *vm) {
   (vm->state).pgN = 1;
   (vm->state).cellN = 0;
   (vm->state).blockN = 0;
+  (vm->state).pg_random_left = 0;
+  memset((vm->state).pg_played_mask, 0, sizeof((vm->state).pg_played_mask));
 
   /* eval -> updates the state and returns either
      - some kind of jump (Jump(TT/SS/VTS_TTN/CallSS/link C/PG/PGC/PTTN)
@@ -1005,6 +1039,12 @@ static link_t play_PGC(vm_t *vm) {
       fprintf(MSG_OUT, "libdvdnav: PGC pre commands didn't do a Jump, Link or Call\n");
 #endif
     }
+  }
+  if ((vm->state).pgc->pg_playback_mode != 0 &&
+      (vm->state).pgc->nr_of_programs > 1) {
+    int cnt = (vm->state).pgc->pg_playback_mode & 0x7f;
+    (vm->state).pg_random_left = cnt ? cnt : (vm->state).pgc->nr_of_programs;
+    (vm->state).pgN = pick_random_pg(vm);
   }
   return play_PG(vm);
 }
@@ -1028,6 +1068,13 @@ static link_t play_PGC_PG(vm_t *vm, int pgN) {
   (vm->state).pgN = pgN;
   (vm->state).cellN = 0;
   (vm->state).blockN = 0;
+  (vm->state).pg_random_left = 0;
+  memset((vm->state).pg_played_mask, 0, sizeof((vm->state).pg_played_mask));
+  if ((vm->state).pgc && (vm->state).pgc->pg_playback_mode != 0 &&
+      (vm->state).pgc->nr_of_programs > 1) {
+    int cnt = (vm->state).pgc->pg_playback_mode & 0x7f;
+    (vm->state).pg_random_left = cnt ? cnt : (vm->state).pgc->nr_of_programs;
+  }
 
   /* eval -> updates the state and returns either
      - some kind of jump (Jump(TT/SS/VTS_TTN/CallSS/link C/PG/PGC/PTTN)
@@ -1174,6 +1221,7 @@ static link_t play_Cell(vm_t *vm) {
 
 static link_t play_Cell_post(vm_t *vm) {
   cell_playback_t *cell;
+  int old_pgN = (vm->state).pgN;
 
 #ifdef TRACE
   fprintf(MSG_OUT, "libdvdnav: play_Cell_post: (vm->state).cellN (%i)\n", (vm->state).cellN);
@@ -1248,6 +1296,24 @@ static link_t play_Cell_post(vm_t *vm) {
       assert(0);
     }
     break;
+  }
+
+  /* Handle Random / Shuffle PG playback mode when a program finishes */
+  if ((vm->state).pgc->pg_playback_mode != 0 &&
+      (vm->state).pgc->nr_of_programs > 1) {
+    int finished_pg = ((vm->state).cellN > (vm->state).pgc->nr_of_cells) ||
+                      (old_pgN >= 1 && old_pgN < (vm->state).pgc->nr_of_programs &&
+                       (vm->state).cellN >= (vm->state).pgc->program_map[old_pgN]);
+    if (finished_pg) {
+      if (old_pgN >= 1 && old_pgN <= 128)
+        (vm->state).pg_played_mask[(old_pgN - 1) >> 5] |= (1U << ((old_pgN - 1) & 31));
+      if ((vm->state).pg_random_left > 0)
+        (vm->state).pg_random_left--;
+      if ((vm->state).pg_random_left <= 0)
+        return play_PGC_post(vm);
+      (vm->state).pgN = pick_random_pg(vm);
+      return play_PG(vm);
+    }
   }
 
   /* Figure out the correct pgN for the new cell */
@@ -1511,8 +1577,10 @@ static int process_command(vm_t *vm, link_t link_values) {
       /* or the Video Manager domain (VMG) */
       /* Stop SPRM9 Timer and any GPRM counters */
       assert((vm->state).domain == VMGM_DOMAIN || (vm->state).domain == VTSM_DOMAIN); /* ?? */
-      if (!set_FP_PGC(vm))
-	assert(0);
+      if (!set_FP_PGC(vm)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case JumpSS_VMGM_MENU:
@@ -1525,8 +1593,10 @@ static int process_command(vm_t *vm, link_t link_values) {
         break;
       }
       (vm->state).domain = VMGM_DOMAIN;
-      if(!set_MENU(vm, link_values.data1))
-	assert(0);
+      if(!set_MENU(vm, link_values.data1)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case JumpSS_VTSM:
@@ -1540,8 +1610,10 @@ static int process_command(vm_t *vm, link_t link_values) {
 	if (link_values.data1 != (vm->state).vtsN) {
 	  /* the normal case */
 	  assert((vm->state).domain == VMGM_DOMAIN || (vm->state).domain == FP_DOMAIN); /* ?? */
-	  if (!ifoOpenNewVTSI(vm, vm->dvd, link_values.data1))  /* Also sets (vm->state).vtsN */
-	    assert(0);
+	  if (!ifoOpenNewVTSI(vm, vm->dvd, link_values.data1)) { /* Also sets (vm->state).vtsN */
+	    link_values.command = Exit;
+	    break;
+	  }
           if(vm->vtsi == NULL || vm->vtsi->pgci_ut == NULL) {
             link_values.command = Exit;
             break;
@@ -1569,8 +1641,10 @@ static int process_command(vm_t *vm, link_t link_values) {
       /* TTN_REG (SPRM4), VTS_TTN_REG (SPRM5), TT_PGCN_REG (SPRM6) are linked, */
       /* so if one changes, the others must change to match it. */
       (vm->state).TTN_REG     = get_TT(vm, (vm->state).vtsN, (vm->state).VTS_TTN_REG);
-      if(!set_MENU(vm, link_values.data3))
-	assert(0);
+      if(!set_MENU(vm, link_values.data3)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case JumpSS_VMGM_PGC:
@@ -1582,8 +1656,10 @@ static int process_command(vm_t *vm, link_t link_values) {
         break;
       }
       (vm->state).domain = VMGM_DOMAIN;
-      if(!set_PGCN(vm, link_values.data1))
-	assert(0);
+      if(!set_PGCN(vm, link_values.data1)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
 
@@ -1606,8 +1682,10 @@ static int process_command(vm_t *vm, link_t link_values) {
       }
       set_RSMinfo(vm, link_values.data2, /* We dont have block info */ 0);
       (vm->state).domain = VMGM_DOMAIN;
-      if(!set_MENU(vm, link_values.data1))
-	assert(0);
+      if(!set_MENU(vm, link_values.data1)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case CallSS_VTSM:
@@ -1621,8 +1699,10 @@ static int process_command(vm_t *vm, link_t link_values) {
       }
       set_RSMinfo(vm, link_values.data2, /* We dont have block info */ 0);
       (vm->state).domain = VTSM_DOMAIN;
-      if(!set_MENU(vm, link_values.data1))
-	assert(0);
+      if(!set_MENU(vm, link_values.data1)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case CallSS_VMGM_PGC:
@@ -1636,8 +1716,10 @@ static int process_command(vm_t *vm, link_t link_values) {
       }
       set_RSMinfo(vm, link_values.data2, /* We dont have block info */ 0);
       (vm->state).domain = VMGM_DOMAIN;
-      if(!set_PGCN(vm, link_values.data1))
-	assert(0);
+      if(!set_PGCN(vm, link_values.data1)) {
+        link_values.command = Exit;
+        break;
+      }
       link_values = play_PGC(vm);
       break;
     case PlayThis:
@@ -1762,7 +1844,8 @@ static int set_PGCN(vm_t *vm, int pgcN) {
   pgcit_t *pgcit;
 
   pgcit = get_PGCIT(vm);
-  assert(pgcit != NULL);  /* ?? Make this return -1 instead */
+  if(pgcit == NULL)
+    return 0;
 
   if(pgcN < 1 || pgcN > pgcit->nr_of_pgci_srp) {
 #ifdef TRACE
@@ -1858,7 +1941,8 @@ static int get_ID(vm_t *vm, int id) {
 
   /* Relies on state to get the correct pgcit. */
   pgcit = get_PGCIT(vm);
-  assert(pgcit != NULL);
+  if(pgcit == NULL)
+    return 0;
 #ifdef TRACE
   fprintf(MSG_OUT, "libdvdnav: ** Searching for menu (0x%x) entry PGC\n", id);
 #endif

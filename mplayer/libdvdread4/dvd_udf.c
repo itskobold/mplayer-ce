@@ -61,6 +61,7 @@ static int DVDReadLBUDF( dvd_reader_t *device, uint32_t lb_number,
 
     count -= (size_t)ret;
     lb_number += (uint32_t)ret;
+    data += (size_t)ret * DVD_VIDEO_LB_LEN;
   }
 
   return block_count;
@@ -428,11 +429,12 @@ static int UDFFileEntry( uint8_t *data, uint8_t *FileType,
   uint16_t flags;
   uint32_t L_EA, L_AD;
   unsigned int p;
+  int ad_count = 0;
 
   UDFICB( &data[ 16 ], FileType, &flags );
 
   /* Init ad for an empty file (i.e. there isn't a AD, L_AD == 0 ) */
-  ad->Length = GETN4( 60 ); /* Really 8 bytes a 56 */
+  ad->Length = GETN4( 56 ); /* Low 32 bits of 64-bit InformationLength */
   ad->Flags = 0;
   ad->Location = 0; /* what should we put here?  */
   ad->Partition = partition->Number; /* use number of current partition */
@@ -445,29 +447,38 @@ static int UDFFileEntry( uint8_t *data, uint8_t *FileType,
 
   p = 176 + L_EA;
   while( p < 176 + L_EA + L_AD ) {
+    struct AD tmp;
+    int got_ad = 0;
+
     switch( flags & 0x0007 ) {
     case 0:
-      UDFShortAD( &data[ p ], ad, partition );
+      UDFShortAD( &data[ p ], &tmp, partition );
       p += 8;
+      got_ad = 1;
       break;
     case 1:
-      UDFLongAD( &data[ p ], ad );
+      UDFLongAD( &data[ p ], &tmp );
       p += 16;
+      got_ad = 1;
       break;
     case 2:
-      UDFExtAD( &data[ p ], ad );
+      UDFExtAD( &data[ p ], &tmp );
       p += 20;
+      got_ad = 1;
       break;
     case 3:
       switch( L_AD ) {
       case 8:
-        UDFShortAD( &data[ p ], ad, partition );
+        UDFShortAD( &data[ p ], &tmp, partition );
+        got_ad = 1;
         break;
       case 16:
-        UDFLongAD( &data[ p ], ad );
+        UDFLongAD( &data[ p ], &tmp );
+        got_ad = 1;
         break;
       case 20:
-        UDFExtAD( &data[ p ], ad );
+        UDFExtAD( &data[ p ], &tmp );
+        got_ad = 1;
         break;
       }
       p += L_AD;
@@ -475,6 +486,17 @@ static int UDFFileEntry( uint8_t *data, uint8_t *FileType,
     default:
       p += L_AD;
       break;
+    }
+
+    if (got_ad && tmp.Length > 0) {
+      if (ad_count == 0) {
+        *ad = tmp;
+      } else {
+        uint32_t next_loc = ad->Location + (ad->Length + DVD_VIDEO_LB_LEN - 1) / DVD_VIDEO_LB_LEN;
+        if (tmp.Location == next_loc)
+          ad->Length += tmp.Length;
+      }
+      ad_count++;
     }
   }
   return 0;
@@ -601,11 +623,13 @@ static int UDFScanDir( dvd_reader_t *device, struct AD Dir, char *FileName,
       if( TagID == 257 ) {
         p += UDFFileIdentifier( &cached_dir[ p ], &filechar,
                                 filename, &tmpICB );
+        if( filechar & 0x05 ) /* Hidden or Deleted FID (ECMA-167 14.4.3) */
+          continue;
         if(cache_file_info && !in_cache) {
           uint8_t tmpFiletype;
           struct AD tmpFile;
 
-          if( !strcasecmp( FileName, filename ) ) {
+          if( !found && !strcasecmp( FileName, filename ) ) {
             memcpy(FileICB, &tmpICB, sizeof(tmpICB));
             found = 1;
           }
@@ -644,6 +668,8 @@ static int UDFScanDir( dvd_reader_t *device, struct AD Dir, char *FileName,
     if( TagID == 257 ) {
       p += UDFFileIdentifier( &directory[ p ], &filechar,
                               filename, FileICB );
+      if( filechar & 0x05 ) /* Hidden or Deleted FID (ECMA-167 14.4.3) */
+        continue;
       if( !strcasecmp( FileName, filename ) ) {
         return 1;
       }

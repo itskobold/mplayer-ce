@@ -52,6 +52,7 @@
 #ifdef HAVE_LIMITS_H
 #   include <limits.h>
 #endif
+#include <dirent.h>
 
 #include "dvdcss/dvdcss.h"
 
@@ -83,9 +84,9 @@ static int  RecoverTitleKey ( int, uint8_t const *,
 static int  CrackTitleKey   ( dvdcss_t, int, int, dvd_key_t );
 
 static int  AttackPattern   ( uint8_t const[], int, uint8_t * );
-#if 0
 static int  AttackPadding   ( uint8_t const[], int, uint8_t * );
-#endif
+static int  AttackFallbackSector( uint8_t const[], uint8_t * );
+static int  AttackCachedNeighbors( dvdcss_t, uint8_t const *, int, uint8_t * );
 
 /*****************************************************************************
  * _dvdcss_test: check if the disc is encrypted or not
@@ -1522,9 +1523,17 @@ static int CrackTitleKey( dvdcss_t dvdcss, int i_pos, int i_len,
                           dvd_key_t p_titlekey )
 {
     uint8_t       p_buf[ DVDCSS_BLOCK_SIZE ];
+    uint8_t      *p_chunk = malloc( 32 * DVDCSS_BLOCK_SIZE );
+    uint8_t      *p_readbuf = p_chunk ? p_chunk : p_buf;
+    int           max_chunk = p_chunk ? 32 : 1;
+    int           chunk_idx = 0, chunk_len = 0;
     const uint8_t p_packstart[4] = { 0x00, 0x00, 0x01, 0xba };
+    uint8_t      *p_saved = malloc( 16 * DVDCSS_BLOCK_SIZE );
+    int           saved_pos[16];
+    int           n_saved = 0;
     int i_reads = 0;
     int i_encrypted = 0;
+    int i_pad_tries = 0;
     int b_stop_scanning = 0;
     int b_read_error = 0;
     int i_ret;
@@ -1536,69 +1545,104 @@ static int CrackTitleKey( dvdcss_t dvdcss, int i_pos, int i_len,
 
     do
     {
-        i_ret = dvdcss->pf_seek( dvdcss, i_pos );
+        uint8_t *p_sec;
 
-        if( i_ret != i_pos )
+        if( chunk_idx >= chunk_len )
         {
-            print_error( dvdcss, "seek failed" );
+            int to_read = i_len < max_chunk ? i_len : max_chunk;
+
+            i_ret = dvdcss->pf_seek( dvdcss, i_pos );
+            if( i_ret != i_pos )
+            {
+                print_error( dvdcss, "seek failed" );
+            }
+
+            i_ret = dvdcss_read( dvdcss, p_readbuf, to_read, DVDCSS_NOFLAGS );
+            if( i_ret <= 0 && to_read > 1 )
+            {
+                dvdcss->pf_seek( dvdcss, i_pos );
+                i_ret = dvdcss_read( dvdcss, p_readbuf, 1, DVDCSS_NOFLAGS );
+            }
+
+            /* Either we are at the end of the physical device or the auth
+             * have failed / were not done and we got a read error. */
+            if( i_ret <= 0 )
+            {
+                if( i_ret == 0 )
+                {
+                    print_debug( dvdcss, "read returned 0 (end of device?)" );
+                }
+                else if( !b_read_error )
+                {
+                    print_debug( dvdcss, "read error at block %i, resorting to "
+                                         "secret arcanes to recover", i_pos );
+
+                    /* Reset the drive before trying to continue */
+                    _dvdcss_close( dvdcss );
+                    _dvdcss_open( dvdcss );
+
+                    b_read_error = 1;
+                    continue;
+                }
+                break;
+            }
+
+            chunk_len = i_ret;
+            chunk_idx = 0;
         }
 
-        i_ret = dvdcss_read( dvdcss, p_buf, 1, DVDCSS_NOFLAGS );
-
-        /* Either we are at the end of the physical device or the auth
-         * have failed / were not done and we got a read error. */
-        if( i_ret <= 0 )
-        {
-            if( i_ret == 0 )
-            {
-                print_debug( dvdcss, "read returned 0 (end of device?)" );
-            }
-            else if( !b_read_error )
-            {
-                print_debug( dvdcss, "read error at block %i, resorting to "
-                                     "secret arcanes to recover", i_pos );
-
-                /* Reset the drive before trying to continue */
-                _dvdcss_close( dvdcss );
-                _dvdcss_open( dvdcss );
-
-                b_read_error = 1;
-                continue;
-            }
-            break;
-        }
+        p_sec = p_readbuf + chunk_idx * DVDCSS_BLOCK_SIZE;
+        chunk_idx++;
 
         /* Stop when we find a non MPEG stream block.
          * (We must have reached the end of the stream).
          * For now, allow all blocks that begin with a start code. */
-        if( memcmp( p_buf, p_packstart, 3 ) )
+        if( memcmp( p_sec, p_packstart, 3 ) )
         {
             print_debug( dvdcss, "non MPEG block found at block %i "
                                  "(end of title)", i_pos );
             break;
         }
 
-        if( p_buf[0x0d] & 0x07 )
+        if( p_sec[0x0d] & 0x07 )
             print_debug( dvdcss, "stuffing in pack header" );
 
         /* PES_scrambling_control does not exist in a system_header,
          * a padding_stream or a private_stream2 (and others?). */
-        if( p_buf[0x14] & 0x30  && ! ( p_buf[0x11] == 0xbb
-                                       || p_buf[0x11] == 0xbe
-                                       || p_buf[0x11] == 0xbf ) )
+        if( p_sec[0x14] & 0x30  && ! ( p_sec[0x11] == 0xbb
+                                       || p_sec[0x11] == 0xbe
+                                       || p_sec[0x11] == 0xbf ) )
         {
             i_encrypted++;
+            if( p_saved )
+            {
+                int slot = (n_saved < 16) ? n_saved++ : (8 + ((i_encrypted - 1) & 7));
+                memcpy( p_saved + slot * DVDCSS_BLOCK_SIZE, p_sec, DVDCSS_BLOCK_SIZE );
+                saved_pos[slot] = i_pos;
+            }
 
-            if( AttackPattern(p_buf, i_reads, p_titlekey) > 0 )
+            if( AttackPattern(p_sec, i_reads, p_titlekey) > 0 )
             {
                 b_stop_scanning = 1;
             }
-#if 0
-            if( AttackPadding(p_buf, i_reads, p_titlekey) > 0 )
+            else if( i_pad_tries < 32 )
             {
-                b_stop_scanning = 1;
+                unsigned int pes_off = 0x0e + (p_sec[0x0d] & 0x07);
+                unsigned int pes_len = (pes_off + 6 <= DVDCSS_BLOCK_SIZE)
+                    ? (((unsigned int)p_sec[pes_off + 4] << 8) | p_sec[pes_off + 5])
+                    : 0;
+                unsigned int end = pes_off + 6 + pes_len;
+                if( end < DVDCSS_BLOCK_SIZE && (DVDCSS_BLOCK_SIZE - end) >= 6 )
+                {
+                    i_pad_tries++;
+                    if( AttackPadding(p_sec, i_reads, p_titlekey) > 0 )
+                    {
+                        print_debug( dvdcss, "cracked title key via padding at block %i (end=0x%x)",
+                                     i_pos, end );
+                        b_stop_scanning = 1;
+                    }
+                }
             }
-#endif
         }
 
         i_pos++;
@@ -1615,6 +1659,44 @@ static int CrackTitleKey( dvdcss_t dvdcss, int i_pos, int i_len,
         if( i_reads >= 2000 && i_encrypted == 0 ) break;
 
     } while( !b_stop_scanning && i_len > 0);
+
+    free( p_chunk );
+
+    if( !b_stop_scanning && i_success == 0 && n_saved > 0 && p_saved )
+    {
+        int k;
+        for( k = 0; k < n_saved; k++ )
+        {
+            const uint8_t *s = p_saved + k * DVDCSS_BLOCK_SIZE;
+            unsigned int pes_off = 0x0e + (s[0x0d] & 0x07);
+            unsigned int pes_len = (pes_off + 6 <= DVDCSS_BLOCK_SIZE)
+                ? (((unsigned int)s[pes_off + 4] << 8) | s[pes_off + 5]) : 0;
+            print_debug( dvdcss, "saved blk %i: sid=0x%02x pes_len=%u hdr=%u tail78=%02x %02x %02x %02x %02x %02x %02x %02x",
+                         saved_pos[k], (pes_off + 3 < DVDCSS_BLOCK_SIZE) ? s[pes_off + 3] : 0,
+                         pes_len, s[0x16],
+                         s[0x78], s[0x79], s[0x7a], s[0x7b], s[0x7c], s[0x7d], s[0x7e], s[0x7f] );
+        }
+        for( k = n_saved - 1; k >= 0; k-- )
+        {
+            int mode = AttackFallbackSector( p_saved + k * DVDCSS_BLOCK_SIZE, p_titlekey );
+            if( mode > 0 )
+            {
+                print_debug( dvdcss, "cracked title key via fallback mode %d at block %i",
+                             mode, saved_pos[k] );
+                i_success++;
+                b_stop_scanning = 1;
+                break;
+            }
+        }
+        if( !b_stop_scanning && AttackCachedNeighbors( dvdcss, p_saved, n_saved, p_titlekey ) > 0 )
+        {
+            print_debug( dvdcss, "cracked title key via disc key neighborhood verification" );
+            i_success++;
+            b_stop_scanning = 1;
+        }
+    }
+
+    free( p_saved );
 
     if( !b_stop_scanning )
     {
@@ -1703,82 +1785,413 @@ static int AttackPattern( uint8_t const p_sec[ DVDCSS_BLOCK_SIZE ],
 }
 
 
-#if 0
 /******************************************************************************
- * Encrypted Padding_stream attack.
+ * Encrypted Padding_stream attack (arbitrary offset >= 0x80).
  ******************************************************************************
- * DVD specifies that there must only be one type of data in every sector.
- * Every sector is one pack and so must obviously be 2048 bytes long.
- * For the last pice of video data before a VOBU boundary there might not
- * be exactly the right amount of data to fill a sector. Then one has to
- * pad the pack to 2048 bytes. For just a few bytes this is done in the
- * header but for any large amount you insert a PES packet from the
- * Padding stream. This looks like 0x00 00 01 be xx xx ff ff ...
- * where xx xx is the length of the padding stream.
+ * Every DVD sector is 2048 bytes long. For the last piece of video/SPU data
+ * before a VOBU boundary (including still-frame menus), the pack is padded
+ * to 2048 bytes with a PES Padding stream: 00 00 01 BE <len_hi> <len_lo> FF...
+ * Because both CSS LFSRs are O(1) invertible per byte, we can recover the
+ * title key from the known padding stream at any offset >= 0x80 and verify
+ * every remaining byte of the sector decrypts to 0xFF.
  *****************************************************************************/
+static int RecoverTitleKeyAtOffset( unsigned int i_off,
+                                    uint8_t const p_sec[ DVDCSS_BLOCK_SIZE ],
+                                    uint8_t const *p_plain,
+                                    unsigned int i_plain_len,
+                                    int require_ff_tail,
+                                    uint8_t *p_key )
+{
+    uint8_t p_buffer[16];
+    uint8_t p_inv_tab2[256];
+    unsigned int i_steps, i_max_try, i_max_carry;
+    unsigned int i_try, i_carry, i;
+
+    if( i_off < 0x80 || i_plain_len < 10 || i_off + i_plain_len > DVDCSS_BLOCK_SIZE )
+        return -1;
+    if( i_plain_len > sizeof(p_buffer) )
+        i_plain_len = sizeof(p_buffer);
+
+    for( i = 0; i < 256; i++ )
+        p_inv_tab2[p_css_tab2[i]] = (uint8_t)i;
+
+    for( i = 0; i < i_plain_len; i++ )
+        p_buffer[i] = p_css_tab1[p_sec[i_off + i]] ^ p_plain[i];
+
+    i_steps = i_off - 0x80;
+    i_max_try = (i_steps == 0) ? 0x10000 : 0x20000;
+    i_max_carry = (i_steps == 0) ? 1 : 2;
+
+    for( i_carry = 0; i_carry < i_max_carry; i_carry++ )
+    {
+        for( i_try = 0; i_try < i_max_try; i_try++ )
+        {
+            unsigned int i_t1 = (i_steps == 0) ? ((i_try >> 8) | 0x100) : (i_try >> 8);
+            unsigned int i_t2 = i_try & 0xff;
+            unsigned int i_t3 = 0;
+            unsigned int i_t4, i_t5 = i_carry, i_t6;
+            unsigned int i_cand_t3;
+
+            for( i = 0; i < 4; i++ )
+            {
+                i_t4 = p_css_tab2[i_t2] ^ p_css_tab3[i_t1];
+                i_t2 = i_t1 >> 1;
+                i_t1 = ((i_t1 & 1) << 8) ^ i_t4;
+                i_t4 = p_css_tab5[i_t4];
+
+                i_t6 = p_buffer[i];
+                if( i_t5 )
+                    i_t6 = (i_t6 + 0xff) & 0xff;
+                if( i_t6 < i_t4 )
+                    i_t6 += 0x100;
+                i_t6 -= i_t4;
+                i_t5 += i_t6 + i_t4;
+                i_t6 = p_css_tab4[i_t6];
+
+                i_t3 = (i_t3 << 8) | i_t6;
+                i_t5 >>= 8;
+            }
+
+            i_cand_t3 = i_t3;
+
+            for( ; i < i_plain_len; i++ )
+            {
+                i_t4 = p_css_tab2[i_t2] ^ p_css_tab3[i_t1];
+                i_t2 = i_t1 >> 1;
+                i_t1 = ((i_t1 & 1) << 8) ^ i_t4;
+                i_t4 = p_css_tab5[i_t4];
+                i_t6 = (((((((i_t3 >> 3) ^ i_t3) >> 1) ^ i_t3) >> 8) ^ i_t3) >> 5) & 0xff;
+                i_t3 = (i_t3 << 8) | i_t6;
+                i_t6 = p_css_tab4[i_t6];
+                i_t5 += i_t6 + i_t4;
+                if( (i_t5 & 0xff) != p_buffer[i] )
+                    break;
+                i_t5 >>= 8;
+            }
+
+            if( i != i_plain_len )
+                continue;
+
+            /* Rewind LFSR1 from i_off back to 0x80 */
+            i_t1 = (i_steps == 0) ? ((i_try >> 8) | 0x100) : (i_try >> 8);
+            i_t2 = i_try & 0xff;
+            for( i = 0; i < i_steps; i++ )
+            {
+                unsigned int prev_t1 = (i_t2 << 1) | ((i_t1 >> 8) & 1);
+                unsigned int prev_out = i_t1 & 0xff;
+                unsigned int prev_t2 = p_inv_tab2[prev_out ^ p_css_tab3[prev_t1]];
+                i_t1 = prev_t1;
+                i_t2 = prev_t2;
+            }
+            if( !(i_t1 & 0x100) )
+                continue;
+
+            /* Rewind LFSR2 by (i_steps + 4) bytes back to 0x80 */
+            i_t3 = i_cand_t3;
+            for( i = 0; i < i_steps + 4; i++ )
+            {
+                unsigned int low17 = (i_t3 >> 8) & 0x1ffff;
+                unsigned int out = i_t3 & 0xff;
+                unsigned int rem = out ^ ((low17 >> 5) & 0xff)
+                                       ^ ((low17 >> 13) & 0x0f)
+                                       ^ ((low17 >> 14) & 0x07);
+                unsigned int hi8 = rem ^ (((rem << 3) ^ (rem << 4)) & 0xff)
+                                       ^ ((rem << 6) & 0xff);
+                i_t3 = low17 | (hi8 << 17);
+            }
+            if( !(i_t3 & 0x8) )
+                continue;
+
+            {
+                unsigned int raw = ((i_t3 >> 1) & 0xfffff8) | (i_t3 & 0x7);
+                dvd_key_t cand;
+                uint8_t test_sec[DVDCSS_BLOCK_SIZE];
+                unsigned int k;
+                int ok = 1;
+
+                cand[0] = (uint8_t)((i_t1 & 0xff) ^ p_sec[0x54]);
+                cand[1] = (uint8_t)(i_t2 ^ p_sec[0x55]);
+                cand[2] = (uint8_t)((raw & 0xff) ^ p_sec[0x56]);
+                cand[3] = (uint8_t)(((raw >> 8) & 0xff) ^ p_sec[0x57]);
+                cand[4] = (uint8_t)(((raw >> 16) & 0xff) ^ p_sec[0x58]);
+
+                memcpy( test_sec, p_sec, DVDCSS_BLOCK_SIZE );
+                _dvdcss_unscramble( cand, test_sec );
+                if( memcmp( test_sec + i_off, p_plain, i_plain_len ) != 0 )
+                    continue;
+
+                if( require_ff_tail )
+                {
+                    for( k = i_off + i_plain_len; k < DVDCSS_BLOCK_SIZE; k++ )
+                    {
+                        if( test_sec[k] != 0xff )
+                        {
+                            ok = 0;
+                            break;
+                        }
+                    }
+                    if( !ok )
+                        continue;
+                }
+
+                memcpy( p_key, cand, KEY_SIZE );
+                return 1;
+            }
+        }
+    }
+
+    return -1;
+}
+
 static int AttackPadding( uint8_t const p_sec[ DVDCSS_BLOCK_SIZE ],
                           int i_pos, uint8_t *p_key )
 {
-    unsigned int i_pes_length;
-    /*static int i_tries = 0, i_success = 0;*/
+    unsigned int pes_off = 0x0e + (p_sec[0x0d] & 0x07);
+    unsigned int pes_len, end, rem, pad_len;
+    uint8_t known[16];
+    int res;
 
-    i_pes_length = (p_sec[0x12]<<8) | p_sec[0x13];
+    (void)i_pos;
 
-    /* Coverd by the test below but usfull for debuging. */
-    if( i_pes_length == DVDCSS_BLOCK_SIZE - 0x14 ) return 0;
+    if( pes_off + 6 > DVDCSS_BLOCK_SIZE )
+        return 0;
+    if( p_sec[pes_off] != 0x00 || p_sec[pes_off + 1] != 0x00 || p_sec[pes_off + 2] != 0x01 )
+        return 0;
 
-    /* There must be room for at least 4? bytes of padding stream,
-     * and it must be encrypted.
-     * sector size - pack/pes header - padding startcode - padding length */
-    if( ( DVDCSS_BLOCK_SIZE - 0x14 - 4 - 2 - i_pes_length < 4 ) ||
-        ( p_sec[0x14 + i_pes_length + 0] == 0x00 &&
-          p_sec[0x14 + i_pes_length + 1] == 0x00 &&
-          p_sec[0x14 + i_pes_length + 2] == 0x01 ) )
+    pes_len = ((unsigned int)p_sec[pes_off + 4] << 8) | p_sec[pes_off + 5];
+    end = pes_off + 6 + pes_len;
+    if( end >= DVDCSS_BLOCK_SIZE )
+        return 0;
+
+    rem = DVDCSS_BLOCK_SIZE - end;
+    if( rem < 6 )
+        return 0;
+
+    pad_len = rem - 6;
+
+    if( end >= 0x80 )
     {
-      fprintf( stderr, "plain %d %02x:%02x:%02x:%02x (type %02x sub %02x)\n",
-               DVDCSS_BLOCK_SIZE - 0x14 - 4 - 2 - i_pes_length,
-               p_sec[0x14 + i_pes_length + 0],
-               p_sec[0x14 + i_pes_length + 1],
-               p_sec[0x14 + i_pes_length + 2],
-               p_sec[0x14 + i_pes_length + 3],
-               p_sec[0x11], p_sec[0x17 + p_sec[0x16]]);
-      return 0;
+        if( rem < 10 )
+        {
+            unsigned int check_len = 4 + rem;
+            if( p_sec[pes_off + 3] != 0xe0 || end < 0x84 )
+                return 0;
+            known[0] = 0x00; known[1] = 0x00; known[2] = 0x01; known[3] = 0xb7;
+            known[4] = 0x00; known[5] = 0x00; known[6] = 0x01; known[7] = 0xbe;
+            known[8] = (uint8_t)((pad_len >> 8) & 0xff);
+            known[9] = (uint8_t)(pad_len & 0xff);
+            if( check_len > 10 )
+                memset( known + 10, 0xff, check_len - 10 );
+
+            i_tries++;
+            memset( p_key, 0, KEY_SIZE );
+            res = RecoverTitleKeyAtOffset( end - 4, p_sec, known, check_len, 1, p_key );
+            i_success += ( res > 0 );
+            return ( res > 0 );
+        }
+        else
+        {
+            unsigned int check_len = rem < sizeof(known) ? rem : sizeof(known);
+            known[0] = 0x00;
+            known[1] = 0x00;
+            known[2] = 0x01;
+            known[3] = 0xbe;
+            known[4] = (uint8_t)((pad_len >> 8) & 0xff);
+            known[5] = (uint8_t)(pad_len & 0xff);
+            memset( known + 6, 0xff, check_len - 6 );
+
+            i_tries++;
+            memset( p_key, 0, KEY_SIZE );
+            res = RecoverTitleKeyAtOffset( end, p_sec, known, check_len, 1, p_key );
+            i_success += ( res > 0 );
+            return ( res > 0 );
+        }
     }
-
-    /* If we are here we know that there is a where in the pack a
-       encrypted PES header is (startcode + length). It's never more
-       than  two packets in the pack, so we 'know' the length. The
-       plaintext at offset (0x14 + i_pes_length) will then be
-       00 00 01 e0/bd/be xx xx, in the case of be the following bytes
-       are also known. */
-
-    /* An encrypted SPU PES packet with another encrypted PES packet following.
-       Normaly if the following was a padding stream that would be in plain
-       text. So it will be another SPU PES packet. */
-    if( p_sec[0x11] == 0xbd &&
-        p_sec[0x17 + p_sec[0x16]] >= 0x20 &&
-        p_sec[0x17 + p_sec[0x16]] <= 0x3f )
+    else
     {
+        uint8_t hdr[6] = { 0x00, 0x00, 0x01, 0xbe,
+                           (uint8_t)((pad_len >> 8) & 0xff), (uint8_t)(pad_len & 0xff) };
+        unsigned int pos, i;
+        for( pos = end; pos < 0x80; pos++ )
+        {
+            uint8_t exp = (pos - end < 6) ? hdr[pos - end] : 0xff;
+            if( p_sec[pos] != exp )
+                return 0;
+        }
+        for( i = 0; i < sizeof(known); i++ )
+        {
+            pos = 0x80 + i;
+            known[i] = (pos - end < 6) ? hdr[pos - end] : 0xff;
+        }
+
         i_tries++;
+        memset( p_key, 0, KEY_SIZE );
+        res = RecoverTitleKeyAtOffset( 0x80, p_sec, known, sizeof(known), 1, p_key );
+        i_success += ( res > 0 );
+        return ( res > 0 );
+    }
+}
+
+static int AttackFallbackSector( uint8_t const p_sec[ DVDCSS_BLOCK_SIZE ], uint8_t *p_key )
+{
+    uint8_t known[16];
+
+    /* 1. Trailing 12 bytes of 0x00 (MPEG-2 zero stuffing at end of still frame) */
+    memset( known, 0x00, 12 );
+    i_tries++;
+    if( RecoverTitleKeyAtOffset( DVDCSS_BLOCK_SIZE - 12, p_sec, known, 12, 0, p_key ) > 0 )
+        return 1;
+
+    /* 2. 12 bytes of 0x00 followed by MPEG-2 sequence_end_code (00 00 01 B7) */
+    memset( known, 0x00, 12 );
+    known[12] = 0x00; known[13] = 0x00; known[14] = 0x01; known[15] = 0xb7;
+    i_tries++;
+    if( RecoverTitleKeyAtOffset( DVDCSS_BLOCK_SIZE - 16, p_sec, known, 16, 0, p_key ) > 0 )
+        return 2;
+
+    /* 3. Trailing 12 bytes of 0xFF (PES padding after a second PES packet in sector) */
+    memset( known, 0xff, 12 );
+    i_tries++;
+    if( RecoverTitleKeyAtOffset( DVDCSS_BLOCK_SIZE - 12, p_sec, known, 12, 0, p_key ) > 0 )
+        return 3;
+
+    /* 4. Leading 16 bytes of 0x00 at 0x80 */
+    memset( known, 0x00, 16 );
+    i_tries++;
+    if( RecoverTitleKeyAtOffset( 0x80, p_sec, known, 16, 0, p_key ) > 0 )
+        return 4;
+
+    /* 5. Leading 16 bytes of 0xFF at 0x80 */
+    memset( known, 0xff, 16 );
+    i_tries++;
+    if( RecoverTitleKeyAtOffset( 0x80, p_sec, known, 16, 0, p_key ) > 0 )
+        return 5;
+
+    return 0;
+}
+
+/* Verify a candidate key by checking for >= 3 consecutive ascending MPEG-2
+ * slice start codes (00 00 01 s -> 00 00 01 s+1, 1 <= s <= 35) in the
+ * decrypted payload (bytes 0x80..0x7FF) across saved video sectors. */
+static int VerifyMpeg2Key( dvd_key_t cand, uint8_t const *p_saved, int n_saved )
+{
+    uint8_t sec[DVDCSS_BLOCK_SIZE];
+    int consec = 0;
+    int last_slice = -1;
+    int k, i;
+
+    for( k = 0; k < n_saved; k++ )
+    {
+        const uint8_t *src = p_saved + k * DVDCSS_BLOCK_SIZE;
+        unsigned int pes_off = 0x0e + (src[0x0d] & 0x07);
+        if( pes_off + 4 >= DVDCSS_BLOCK_SIZE || src[pes_off + 3] != 0xe0 )
+            continue;
+
+        memcpy( sec, src, DVDCSS_BLOCK_SIZE );
+        _dvdcss_unscramble( cand, sec );
+
+        for( i = 0x80; i < DVDCSS_BLOCK_SIZE - 3; i++ )
+        {
+            if( sec[i] == 0x00 && sec[i + 1] == 0x00 && sec[i + 2] == 0x01 )
+            {
+                uint8_t sc = sec[i + 3];
+                if( sc >= 0x01 && sc <= 0x24 )
+                {
+                    if( last_slice >= 1 && sc == last_slice + 1 )
+                    {
+                        consec++;
+                        if( consec >= 3 )
+                            return 1;
+                    }
+                    last_slice = sc;
+                }
+                else if( sc == 0x00 || sc == 0xb3 )
+                {
+                    last_slice = 0;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int TestKeyAndNeighbors( dvd_key_t base, uint8_t const *p_saved, int n_saved, uint8_t *p_key )
+{
+    int delta[3] = { 0, -1, 1 };
+    int d;
+
+    if( !(base[0] | base[1] | base[2] | base[3] | base[4]) )
+        return 0;
+
+    for( d = 0; d < 3; d++ )
+    {
+        dvd_key_t cand;
+        int last = (int)base[4] + delta[d];
+        if( last < 0 || last > 255 )
+            continue;
+        memcpy( cand, base, KEY_SIZE );
+        cand[4] = (uint8_t)last;
+        if( VerifyMpeg2Key( cand, p_saved, n_saved ) )
+        {
+            memcpy( p_key, cand, KEY_SIZE );
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int AttackCachedNeighbors( dvdcss_t dvdcss, uint8_t const *p_saved, int n_saved, uint8_t *p_key )
+{
+    dvd_title_t *t;
+
+    for( t = dvdcss->p_titles; t != NULL; t = t->p_next )
+    {
+        if( TestKeyAndNeighbors( t->p_key, p_saved, n_saved, p_key ) )
+            return 1;
     }
 
-    /* A Video PES packet with another encrypted PES packet following.
-     * No reason execpt for time stamps to break the data into two packets.
-     * So it's likely that the following PES packet is a padding stream. */
-    if( p_sec[0x11] == 0xe0 )
+    if( dvdcss->psz_cachefile[0] && dvdcss->psz_block )
     {
-        i_tries++;
-    }
-
-    if( 1 )
-    {
-        /*fprintf( stderr, "key is %02x:%02x:%02x:%02x:%02x ",
-                   p_key[0], p_key[1], p_key[2], p_key[3], p_key[4] );*/
-        fprintf( stderr, "at block %5d padding len %4d "
-                 "type %02x sub %02x\n",  i_pos, i_pes_length,
-                 p_sec[0x11], p_sec[0x17 + p_sec[0x16]]);
+        char dirpath[PATH_MAX];
+        size_t dirlen = (size_t)(dvdcss->psz_block - dvdcss->psz_cachefile);
+        DIR *dir;
+        if( dirlen > 0 && dirlen < sizeof(dirpath) )
+        {
+            memcpy( dirpath, dvdcss->psz_cachefile, dirlen );
+            dirpath[dirlen] = '\0';
+            dir = opendir( dirpath );
+            if( dir )
+            {
+                struct dirent *de;
+                while( (de = readdir( dir )) != NULL )
+                {
+                    char filepath[PATH_MAX];
+                    char line[32];
+                    FILE *fp;
+                    unsigned int b0, b1, b2, b3, b4;
+                    if( strlen( de->d_name ) != 10 )
+                        continue;
+                    snprintf( filepath, sizeof(filepath), "%s%s", dirpath, de->d_name );
+                    fp = fopen( filepath, "r" );
+                    if( !fp )
+                        continue;
+                    if( fgets( line, sizeof(line), fp ) &&
+                        sscanf( line, "%x:%x:%x:%x:%x", &b0, &b1, &b2, &b3, &b4 ) == 5 )
+                    {
+                        dvd_key_t base = { (uint8_t)b0, (uint8_t)b1, (uint8_t)b2, (uint8_t)b3, (uint8_t)b4 };
+                        if( TestKeyAndNeighbors( base, p_saved, n_saved, p_key ) )
+                        {
+                            fclose( fp );
+                            closedir( dir );
+                            return 1;
+                        }
+                    }
+                    fclose( fp );
+                }
+                closedir( dir );
+            }
+        }
     }
 
     return 0;
 }
-#endif

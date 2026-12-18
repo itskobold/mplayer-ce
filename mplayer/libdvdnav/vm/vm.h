@@ -53,6 +53,10 @@ typedef struct {
   uint16_t rsm_regs[5];   /* system registers 4-8 */
   int      rsm_pgcN;
   int      rsm_cellN;
+
+  /* Random / Shuffle PG playback state */
+  int      pg_random_left;
+  uint32_t pg_played_mask[4]; /* up to 128 programs */
 } dvd_state_t;
 
 typedef struct vm_position_s {

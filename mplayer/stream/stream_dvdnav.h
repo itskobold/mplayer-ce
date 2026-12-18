@@ -40,6 +40,8 @@ void mp_dvdnav_get_highlight (stream_t *stream, nav_highlight_t *hl);
 unsigned int *mp_dvdnav_get_spu_clut(stream_t *stream);
 void mp_dvdnav_switch_title(stream_t *stream, int title);
 int mp_dvdnav_is_eof (stream_t *stream);
+int mp_dvdnav_is_menu (stream_t *stream);
+int mp_dvdnav_is_menu_spu (stream_t *stream, int aid);
 int mp_dvdnav_skip_still (stream_t *stream);
 int mp_dvdnav_skip_wait (stream_t *stream);
 void mp_dvdnav_read_wait (stream_t *stream, int mode, int automode);

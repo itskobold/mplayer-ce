@@ -117,7 +117,7 @@ dvdnav_status_t dvdnav_open(dvdnav_t** dest, const char *path) {
   /* Seed the random numbers. So that the DVD VM Command rand()
    * gives a different start value each time a DVD is played. */
   gettimeofday(&time, NULL);
-  srand(time.tv_usec);
+  srand((unsigned int)(time.tv_sec ^ time.tv_usec ^ (uintptr_t)this));
 
   dvdnav_clear(this);
 
@@ -735,8 +735,25 @@ dvdnav_status_t dvdnav_get_next_cache_block(dvdnav_t *this, uint8_t **buf,
         this->sync_wait = 1;
       } else {
 	if( this->position_current.still == 0 || this->skip_still ) {
-	  /* no active cell still -> get us to the next cell */
-	  vm_get_next_cell(this->vm);
+	  /* Check forcedly activated button at end of cell before advancing */
+	  int jumped = 0;
+	  if ((this->pci.hli.hl_gi.hli_ss & 0x03) && (this->pci.hli.hl_gi.foac_btnn & 0x3f)) {
+	    int32_t btn_ns = this->pci.hli.hl_gi.btn_ns & 0x3f;
+	    int32_t foac = this->pci.hli.hl_gi.foac_btnn & 0x3f;
+	    int32_t btn = (foac == 63) ? (this->vm->state.HL_BTNN_REG >> 10) : foac;
+	    if (btn_ns > 36) btn_ns = 36;
+	    if (btn >= 1 && btn <= btn_ns) {
+	      if (vm_exec_cmd(this->vm, &(this->pci.hli.btnit[btn - 1].cmd)) == 1) {
+	        this->vm->hop_channel++;
+	        this->last_cmd_nav_lbn = this->pci.pci_gi.nv_pck_lbn;
+	        jumped = 1;
+	      }
+	    }
+	  }
+	  if (!jumped) {
+	    /* no active cell still -> get us to the next cell */
+	    vm_get_next_cell(this->vm);
+	  }
 	  this->position_current.still = 0; /* still gets activated at end of cell */
 	  this->skip_still = 0;
 	  this->sync_wait_skip = 0;
@@ -787,6 +804,45 @@ dvdnav_status_t dvdnav_get_next_cache_block(dvdnav_t *this, uint8_t **buf,
     /* release NAV menu filter, when we reach the same NAV packet again */
     if (this->last_cmd_nav_lbn == this->pci.pci_gi.nv_pck_lbn)
       this->last_cmd_nav_lbn = SRI_END_OF_CELL;
+
+    /* Handle DVD-Video forced button selection (fosl_btnn), auto-action, and
+     * forced button activation (foac_btnn at btn_se_e_ptm). */
+    if ((this->pci.hli.hl_gi.hli_ss & 0x03) != 0) {
+      int32_t hli_ss = this->pci.hli.hl_gi.hli_ss & 0x03;
+      int32_t btn_ns = this->pci.hli.hl_gi.btn_ns & 0x3f;
+      int32_t fosl = this->pci.hli.hl_gi.fosl_btnn & 0x3f;
+      int32_t foac = this->pci.hli.hl_gi.foac_btnn & 0x3f;
+      int32_t jumped = 0;
+      if (btn_ns > 36) btn_ns = 36;
+
+      if (hli_ss == 1 && fosl >= 1 && fosl <= btn_ns) {
+        this->vm->state.HL_BTNN_REG = (fosl << 10);
+        this->position_current.button = -1;
+        if (this->pci.hli.btnit[fosl - 1].auto_action_mode &&
+            this->last_cmd_nav_lbn != this->pci.pci_gi.nv_pck_lbn) {
+          if (vm_exec_cmd(this->vm, &(this->pci.hli.btnit[fosl - 1].cmd)) == 1) {
+            this->vm->hop_channel++;
+            this->position_current.still = 0;
+            this->last_cmd_nav_lbn = this->pci.pci_gi.nv_pck_lbn;
+            jumped = 1;
+          }
+        }
+      }
+
+      if (!jumped && foac != 0 &&
+          this->pci.hli.hl_gi.btn_se_e_ptm != 0xffffffff &&
+          this->pci.pci_gi.vobu_e_ptm >= this->pci.hli.hl_gi.btn_se_e_ptm &&
+          this->last_cmd_nav_lbn != this->pci.pci_gi.nv_pck_lbn) {
+        int32_t btn = (foac == 63) ? (this->vm->state.HL_BTNN_REG >> 10) : foac;
+        if (btn >= 1 && btn <= btn_ns) {
+          if (vm_exec_cmd(this->vm, &(this->pci.hli.btnit[btn - 1].cmd)) == 1) {
+            this->vm->hop_channel++;
+            this->position_current.still = 0;
+            this->last_cmd_nav_lbn = this->pci.pci_gi.nv_pck_lbn;
+          }
+        }
+      }
+    }
 
     /* Successfully got a NAV packet */
     (*event) = DVDNAV_NAV_PACKET;

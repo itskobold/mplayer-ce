@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>DVD Drive Check</name>
+  <coder>MPlayer CE</coder>
+  <version>1.0</version>
+  <release_date>20261218</release_date>
+  <short_description>Can this Wii read DVDs?</short_description>
+  <long_description>Reports the disc drive model and tests whether it can read non-Nintendo DVDs (movie DVDs, DVD-R). Results are saved to sd:/apps/drivecheck/drive_info.txt.</long_description>
+  <ahb_access />
+</app>

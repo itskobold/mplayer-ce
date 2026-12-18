@@ -75,8 +75,29 @@ static inline int _net_result(s32 ret)
 	_net_result(net_close(sockfd))
 #define setsockopt(s, level, optname, optval, optlen) \
 	_net_result(net_setsockopt(s, level, optname, optval, optlen))
-#define poll(fds, nfds, timeout) \
-	_net_result(net_poll((struct pollsd *)fds, nfds, timeout))
+#include <poll.h>
+
+/* struct pollfd and struct pollsd differ in layout; convert. */
+static inline int ff_gekko_poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+	struct pollsd sds[nfds];
+	nfds_t i;
+	int ret;
+
+	for (i = 0; i < nfds; i++) {
+		sds[i].socket  = fds[i].fd;
+		sds[i].events  = fds[i].events;
+		sds[i].revents = 0;
+	}
+
+	ret = _net_result(net_poll(sds, nfds, timeout));
+
+	for (i = 0; i < nfds; i++)
+		fds[i].revents = ret < 0 ? 0 : sds[i].revents;
+
+	return ret;
+}
+#define poll ff_gekko_poll
 #define gethostbyname(name) net_gethostbyname(name)
 #endif
 

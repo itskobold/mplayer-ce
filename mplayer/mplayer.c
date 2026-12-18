@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/param.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,6 +189,16 @@ static MPContext mpctx_s = {
 };
 
 static MPContext *mpctx = &mpctx_s;
+
+#ifdef GEKKO
+int mplayer_is_paused(void)
+{
+	return mpctx->osd_function == OSD_PAUSE;
+}
+
+/* -1: unknown, 0: movie playing, 1: disc menu with buttons on screen */
+static int dvdnav_menu_section = -1;
+#endif
 
 int fixed_vo=1;
 
@@ -2213,6 +2224,13 @@ static void mp_dvdnav_reset_stream (MPContext *ctx) {
     }
 
     audio_delay = 0.0f;
+    if (vo_spudec) {
+        unsigned int *palette = mp_dvdnav_get_spu_clut(ctx->stream);
+        spudec_reset(vo_spudec);
+        if (palette)
+            spudec_update_palette(vo_spudec, palette);
+        vo_osd_changed(OSDTYPE_SPU);
+    }
     mpctx->sub_counts[SUB_SOURCE_DEMUX] = mp_dvdnav_number_of_subs(mpctx->stream);
     if (dvdsub_lang && dvdsub_id == dvdsub_lang_id) {
         dvdsub_lang_id = mp_dvdnav_sid_from_lang(ctx->stream, dvdsub_lang);
@@ -2247,7 +2265,7 @@ static mp_image_t *mp_dvdnav_restore_smpi(int *in_size,
         float len;
 
         /// Display still frame, if any
-        if (mpctx->nav_smpi && !mpctx->nav_buffer)
+        if (mpctx->nav_smpi)
             decoded_frame = mpctx->nav_smpi;
 
         /// increment video frame : continue playing after still frame
@@ -2256,11 +2274,15 @@ static mp_image_t *mp_dvdnav_restore_smpi(int *in_size,
             mpctx->sh_video->pts > 0.0 && len > 0.0) {
             mp_dvdnav_skip_still(mpctx->stream);
             mp_dvdnav_skip_wait(mpctx->stream);
+        } else if (mpctx->nav_smpi && len <= 0.0) {
+            /* Release DVDNAV_WAIT once the still frame is decoded; infinite stills
+               (still == 0xff) are then held by DVDNAV_STILL_FRAME instead. */
+            mp_dvdnav_skip_wait(mpctx->stream);
         }
         mpctx->sh_video->pts += 1 / mpctx->sh_video->fps;
 
-        if (mpctx->nav_buffer) {
-            *start = mpctx->nav_start;
+        if (!decoded_frame && mpctx->nav_buffer && mpctx->nav_in_size > 0) {
+            *start = mpctx->nav_start ? mpctx->nav_start : mpctx->nav_buffer;
             *in_size = mpctx->nav_in_size;
             if (mpctx->nav_start)
                 memcpy(*start,mpctx->nav_buffer,mpctx->nav_in_size);
@@ -2278,13 +2300,19 @@ static void mp_dvdnav_save_smpi(int in_size,
     if (mpctx->stream->type != STREAMTYPE_DVDNAV)
         return;
 
-    free(mpctx->nav_buffer);
-
-    mpctx->nav_buffer = malloc(in_size);
-    mpctx->nav_start = start;
-    mpctx->nav_in_size = mpctx->nav_buffer ? in_size : -1;
-    if (mpctx->nav_buffer)
-        memcpy(mpctx->nav_buffer,start,in_size);
+    if (in_size > 0 && start && !decoded_frame) {
+        free(mpctx->nav_buffer);
+        mpctx->nav_buffer = malloc(in_size);
+        mpctx->nav_start = start;
+        mpctx->nav_in_size = mpctx->nav_buffer ? in_size : -1;
+        if (mpctx->nav_buffer)
+            memcpy(mpctx->nav_buffer,start,in_size);
+    } else if (decoded_frame) {
+        free(mpctx->nav_buffer);
+        mpctx->nav_buffer = NULL;
+        mpctx->nav_start = NULL;
+        mpctx->nav_in_size = -1;
+    }
 
     if (decoded_frame && mpctx->nav_smpi != decoded_frame)
         mpctx->nav_smpi = mp_dvdnav_copy_mpi(mpctx->nav_smpi,decoded_frame);
@@ -4139,7 +4167,12 @@ if ( use_gui ) {
 mp_input_set_section(NULL);
 //TODO: add desired (stream-based) sections here
 if (mpctx->stream->type==STREAMTYPE_TV) mp_input_set_section("tv");
+#ifdef GEKKO
+/* the "dvdnav" section is switched on only while a disc menu is shown */
+dvdnav_menu_section = -1;
+#else
 if (mpctx->stream->type==STREAMTYPE_DVDNAV) mp_input_set_section("dvdnav");
+#endif
 
 //==================== START PLAYING =======================
 
@@ -4147,6 +4180,9 @@ if(mpctx->loop_times>1) mpctx->loop_times--; else
 if(mpctx->loop_times==1) mpctx->loop_times = -1;
 
 mp_msg(MSGT_CPLAYER,MSGL_INFO,MSGTR_StartPlaying);
+#ifdef HW_RVL
+plat_playback_started();
+#endif
 
 total_time_usage_start=GetTimer();
 audio_time_usage=0; video_time_usage=0; vout_time_usage=0;
@@ -4466,6 +4502,11 @@ if(auto_quality>0){
 #ifdef CONFIG_DVDNAV
  if (mpctx->stream->type == STREAMTYPE_DVDNAV) {
    nav_highlight_t hl;
+   if (vo_spudec && mp_dvdnav_spu_has_changed(mpctx->stream, 1)) {
+     unsigned int *palette = mp_dvdnav_get_spu_clut(mpctx->stream);
+     if (palette)
+       spudec_update_palette(vo_spudec, palette);
+   }
    mp_dvdnav_get_highlight (mpctx->stream, &hl);
    if (!vo_spudec || !spudec_apply_palette_crop(vo_spudec, hl.palette, hl.sx, hl.sy, hl.ex, hl.ey)) {
    osd_set_nav_box (hl.sx, hl.sy, hl.ex, hl.ey);
@@ -4475,6 +4516,18 @@ if(auto_quality>0){
      vo_osd_changed(OSDTYPE_DVDNAV);
      vo_osd_changed(OSDTYPE_SPU);
    }
+
+#ifdef GEKKO
+   {
+     /* D-pad and A drive the disc menu while it has buttons, and seek and
+        pause while the movie plays (see input.conf) */
+     int in_menu = mp_dvdnav_is_menu(mpctx->stream);
+     if (in_menu != dvdnav_menu_section) {
+       dvdnav_menu_section = in_menu;
+       mp_input_set_section(in_menu ? "dvdnav" : NULL);
+     }
+   }
+#endif
 
    if (mp_dvdnav_stream_has_changed(mpctx->stream)) {
      double ar = -1.0;

@@ -156,7 +156,7 @@ char MPLAYER_LIBDIR[100];
 #define ARCH_X86_64 0
 #define ARCH_PPC64 0
 #define HAVE_ALTIVEC 0
-#define HAVE_PAIRED 1
+#define HAVE_PAIRED 0
 #define HAVE_MMX 0
 #define HAVE_MMX2 0
 #define HAVE_AMD3DNOW 0
@@ -307,6 +307,7 @@ char MPLAYER_LIBDIR[100];
 #undef CONFIG_FONTCONFIG
 #define CONFIG_FREETYPE 1
 #define CONFIG_FRIBIDI 1
+#define CONFIG_EXT2 0 /* needs libext2fs (not packaged for devkitPPC) */
 
 
 /* networking */
@@ -324,9 +325,9 @@ char MPLAYER_LIBDIR[100];
 #define HAVE_STRUCT_SOCKADDR_IN6 0
 #define HAVE_STRUCT_SOCKADDR_SA_LEN 1
 #undef CONFIG_VSTREAM
-#define HAVE_STRUCT_ADDRINFO 0
+#define HAVE_STRUCT_ADDRINFO 1
 #define HAVE_GETADDRINFO 0
-#define HAVE_STRUCT_SOCKADDR_STORAGE 0
+#define HAVE_STRUCT_SOCKADDR_STORAGE 1
 
 
 /* libvo options */
@@ -469,7 +470,7 @@ char MPLAYER_LIBDIR[100];
 #define HAVE_INLINE_ASM 1
 #define HAVE_ISATTY 0
 #define HAVE_LDBRX 0
-#define HAVE_POLL_H 0
+#define HAVE_POLL_H 1
 #define HAVE_PPC4XX 0
 #define HAVE_STRERROR_R 1
 #define HAVE_SYMVER_ASM_LABEL 0

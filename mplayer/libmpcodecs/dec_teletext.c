@@ -95,13 +95,9 @@
 #include <pthread.h>
 #else
 #ifdef GEKKO
+/* newlib provides pthreads on top of libogc's LWP threads */
 #define HAVE_PTHREADS 1
-#include <ogc/mutex.h>
-typedef mutex_t pthread_mutex_t;
-#define pthread_mutex_init(a, b) LWP_MutexInit(a, false)
-#define pthread_mutex_lock(a)    LWP_MutexLock(*a)
-#define pthread_mutex_unlock(a)  LWP_MutexUnlock(*a)
-#define pthread_mutex_destroy(a) LWP_MutexDestroy(*a)
+#include <pthread.h>
 #else
 #define pthread_mutex_init(m, p)
 #define pthread_mutex_destroy(m)

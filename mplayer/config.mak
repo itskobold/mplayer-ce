@@ -27,9 +27,9 @@ INSTALL = install
 INSTALLSTRIP = -s
 WINDRES = windres
 
-CFLAGS   = -Wundef -Wall -Wno-switch -Wno-parentheses -Wpointer-arith -Wredundant-decls -Wmissing-prototypes -Wdisabled-optimization -Wno-pointer-sign -Wdeclaration-after-statement -std=gnu99  -O3 -mcpu=750 -meabi -mrvl -msdata -mpaired -mmultiple -mstring -pipe -g -ffast-math -frename-registers -DGEKKO -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -Ilibdvdread4 -I$(DEVKITPRO)/portlibs/ppc/include -I$(DEVKITPRO)/libogc/include -I. -Iffmpeg  -DFF_API_MAX_STREAMS=0
-CXXFLAGS = -Wundef -Wall -Wno-switch -Wno-parentheses -Wpointer-arith -Wredundant-decls  -O3 -mcpu=750 -meabi -mrvl -msdata -mpaired -mmultiple -mstring -pipe -g -ffast-math -frename-registers -DGEKKO -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_LIMIT_MACROS -Ilibdvdread4 -I$(DEVKITPRO)/portlibs/ppc/include -I$(DEVKITPRO)/libogc/include -I. -Iffmpeg  -DFF_API_MAX_STREAMS=0
-CC_DEPFLAGS = -MD -MP -O3 -mcpu=750 -meabi -mrvl -msdata -mpaired -mmultiple -mstring -pipe -g -ffast-math -frename-registers
+CFLAGS   = -Wundef -Wall -Wno-switch -Wno-parentheses -Wpointer-arith -Wredundant-decls -Wmissing-prototypes -Wdisabled-optimization -Wno-pointer-sign -Wdeclaration-after-statement -std=gnu99 -fpermissive -fcommon  -O3 -mcpu=750 -meabi -mrvl -msdata=none -pipe -g -ffast-math -frename-registers -DGEKKO -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -Ilibdvdread4 -I$(DEVKITPRO)/portlibs/ppc/include -I$(DEVKITPRO)/portlibs/ppc/include/freetype2 -I../libs/portlibs/include -I$(DEVKITPRO)/libogc/include -I. -Iffmpeg  -DFF_API_MAX_STREAMS=0
+CXXFLAGS = -Wundef -Wall -Wno-switch -Wno-parentheses -Wpointer-arith -Wredundant-decls  -O3 -mcpu=750 -meabi -mrvl -msdata=none -pipe -g -ffast-math -frename-registers -DGEKKO -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64 -D_LARGEFILE64_SOURCE -D__STDC_CONSTANT_MACROS -D__STDC_LIMIT_MACROS -Ilibdvdread4 -I$(DEVKITPRO)/portlibs/ppc/include -I$(DEVKITPRO)/portlibs/ppc/include/freetype2 -I../libs/portlibs/include -I$(DEVKITPRO)/libogc/include -I. -Iffmpeg  -DFF_API_MAX_STREAMS=0
+CC_DEPFLAGS = -MD -MP -O3 -mcpu=750 -meabi -mrvl -msdata=none -pipe -g -ffast-math -frename-registers
 
 CFLAGS_DHAHELPER         = 
 CFLAGS_LIBDVDCSS         = 
@@ -40,8 +40,8 @@ CFLAGS_STACKREALIGN      =
 CFLAGS_SVGALIB_HELPER    = 
 CFLAGS_TREMOR_LOW        = 
 
-EXTRALIBS          = -mrvl -ffast-math   -lfreetype -liconv -lfribidi -lz -laesnd -lwiikeyboard -ldi -ltinysmb -lwiiuse -lbte -lfat -lntfs -lext2fs -logc -static -L$(DEVKITPRO)/libogc/lib/wii -L$(DEVKITPRO)/portlibs/ppc/lib  -lm
-EXTRALIBS_MPLAYER  = -specs=mplayer.spec 
+EXTRALIBS          = -mrvl -ffast-math   -lfreetype -lpng -lbrotlidec -lbrotlicommon -lbz2 -liconv -lfribidi -lz -laesnd -lwiikeyboard -ldi -ltinysmb -lwiiuse -lbte -lfat -lntfs -logc -static -L$(DEVKITPRO)/libogc/lib/wii -L$(DEVKITPRO)/portlibs/ppc/lib -L../libs/portlibs/lib  -lm
+EXTRALIBS_MPLAYER  = 
 EXTRALIBS_MENCODER = 
 
 GETCH = getch2-gekko.c
@@ -57,7 +57,7 @@ ARCH_PPC = yes
 HW_RVL = yes
 
 HAVE_FAST_CLZ = yes
-HAVE_PAIRED = yes
+HAVE_PAIRED = no
 
 MENCODER = no
 MPLAYER  = yes
@@ -240,7 +240,7 @@ FFMPEG     = yes
 FFMPEG_A   = yes
 
 ASFLAGS    = $(CFLAGS)
-AS_DEPFLAGS= -MD -MP -O3 -mcpu=750 -meabi -mrvl -msdata -mpaired -mmultiple -mstring -pipe -g -ffast-math -frename-registers
+AS_DEPFLAGS= -MD -MP -O3 -mcpu=750 -meabi -mrvl -msdata=none -pipe -g -ffast-math -frename-registers
 HOSTCC     = $(HOST_CC)
 HOSTCFLAGS = -D_ISOC99_SOURCE -D_POSIX_C_SOURCE=200112 -O3
 HOSTLIBS   = -lm

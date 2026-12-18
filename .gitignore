@@ -1,0 +1,20 @@
+# Build output
+*.o
+*.d
+*.a
+!mplayer/osdep/ehcmodule.elf.o
+
+mplayer/mplayer.elf
+mplayer/mplayer.dol
+
+# Dependencies built by tools/build-deps.sh
+libs/portlibs/
+
+# drivecheck build output
+tools/drivecheck/build/
+tools/drivecheck/*.elf
+tools/drivecheck/*.dol
+tools/drivecheck/*.map
+
+# IDE settings
+.idea/

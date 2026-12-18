@@ -17,6 +17,7 @@ of Crazy Nation and the GC Linux project.
 
 #include <gctypes.h>
 #include <ogc/machine/processor.h>
+#include <ogc/lwp_watchdog.h>	/* udelay() */
 
 #define HW_REG_BASE		0xD800000
 

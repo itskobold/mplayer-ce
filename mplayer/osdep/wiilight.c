@@ -110,9 +110,9 @@ static void * _wiilight_loop(void *arg){
 		timeOn=_wiilight_timeOn;
 		timeOff=_wiilight_timeOff;
 		_wiilight_turn(1);
-		nanosleep(&timeOn);
+		nanosleep(&timeOn, NULL);
 		if(timeOff.tv_nsec>0) _wiilight_turn(0);
-		nanosleep(&timeOff);
+		nanosleep(&timeOff, NULL);
 	}
 	
 	return NULL;

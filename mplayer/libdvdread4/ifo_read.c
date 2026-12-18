@@ -434,10 +434,16 @@ ifo_handle_t *ifoOpenVMGI(dvd_reader_t *dvd) {
   memset(ifofile, 0, sizeof(ifo_handle_t));
 
   ifofile->file = DVDOpenFile(dvd, 0, DVD_READ_INFO_FILE);
-  if(!ifofile->file) /* Should really catch any error and try to fallback */
-    ifofile->file = DVDOpenFile(dvd, 0, DVD_READ_INFO_BACKUP_FILE);
+  if(ifofile->file) {
+    if(ifoRead_VMG(ifofile))
+      return ifofile;
+    DVDCloseFile(ifofile->file);
+    ifofile->file = NULL;
+  }
+
+  ifofile->file = DVDOpenFile(dvd, 0, DVD_READ_INFO_BACKUP_FILE);
   if(!ifofile->file) {
-    fprintf(stderr, "libdvdread: Can't open file VIDEO_TS.IFO.\n");
+    fprintf(stderr, "libdvdread: Can't open file VIDEO_TS.IFO / VIDEO_TS.BUP.\n");
     free(ifofile);
     return NULL;
   }
@@ -467,8 +473,15 @@ ifo_handle_t *ifoOpenVTSI(dvd_reader_t *dvd, int title) {
   }
 
   ifofile->file = DVDOpenFile(dvd, title, DVD_READ_INFO_FILE);
-  if(!ifofile->file) /* Should really catch any error and try to fallback */
-    ifofile->file = DVDOpenFile(dvd, title, DVD_READ_INFO_BACKUP_FILE);
+  if(ifofile->file) {
+    ifoRead_VTS(ifofile);
+    if(ifofile->vtsi_mat)
+      return ifofile;
+    DVDCloseFile(ifofile->file);
+    ifofile->file = NULL;
+  }
+
+  ifofile->file = DVDOpenFile(dvd, title, DVD_READ_INFO_BACKUP_FILE);
   if(!ifofile->file) {
     fprintf(stderr, "libdvdread: Can't open file VTS_%02d_0.IFO.\n", title);
     free(ifofile);
@@ -527,18 +540,25 @@ static int ifoRead_VMG(ifo_handle_t *ifofile) {
   ifofile->vmgi_mat = vmgi_mat;
 
   if(!DVDFileSeek_(ifofile->file, 0)) {
+    fprintf(stderr, "libdvdread: VIDEO_TS.IFO: seek failed\n");
     free(ifofile->vmgi_mat);
     ifofile->vmgi_mat = 0;
     return 0;
   }
 
   if(!DVDReadBytes(ifofile->file, vmgi_mat, sizeof(vmgi_mat_t))) {
+    fprintf(stderr, "libdvdread: VIDEO_TS.IFO: read of %d bytes failed\n", (int)sizeof(vmgi_mat_t));
     free(ifofile->vmgi_mat);
     ifofile->vmgi_mat = 0;
     return 0;
   }
 
   if(strncmp("DVDVIDEO-VMG", vmgi_mat->vmg_identifier, 12) != 0) {
+    const unsigned char *b = (const unsigned char *)vmgi_mat;
+    fprintf(stderr, "libdvdread: VIDEO_TS.IFO: bad identifier: "
+            "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x (size %d)\n",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11],
+            DVDFileSize(ifofile->file));
     free(ifofile->vmgi_mat);
     ifofile->vmgi_mat = 0;
     return 0;

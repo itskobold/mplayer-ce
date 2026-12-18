@@ -24,6 +24,7 @@
 * These are pretty standard functions to setup and use GX scaling.
 ****************************************************************************/
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +99,10 @@ static f32 UVtexcoords[] ATTRIBUTE_ALIGN(32) = {
 	0.0, 1.0,
 };
 
-void DCBlockFlush(void *);
+static inline void DCBlockFlush(void *p)
+{
+	__asm__ volatile("dcbf 0,%0" :: "r"(p) : "memory");
+}
 
 void mpviSetup(int video_mode, bool overscan)
 {
@@ -112,7 +116,7 @@ void mpviSetup(int video_mode, bool overscan)
 			vmode = &TVNtsc480Prog;
 			break;
 		case 3:		// PAL (50Hz)
-			vmode = &TVPal574IntDfScale;
+			vmode = &TVPal576IntDfScale;
 			break;
 		case 4:		// PAL (60Hz)
 			vmode = &TVEurgb60Hz480IntDf;

@@ -224,7 +224,7 @@ dvdnav_status_t dvdnav_get_current_highlight(dvdnav_t *this, int32_t *button) {
 static btni_t *get_current_button(dvdnav_t *this, pci_t *pci) {
   int32_t button = 0;
 
-  if(!pci->hli.hl_gi.hli_ss) {
+  if(!pci || !pci->hli.hl_gi.hli_ss) {
     printerr("Not in a menu.");
     return NULL;
   }
@@ -234,6 +234,10 @@ static btni_t *get_current_button(dvdnav_t *this, pci_t *pci) {
   }
 
   button = this->vm->state.HL_BTNN_REG >> 10;
+  if(button <= 0 || button > pci->hli.hl_gi.btn_ns || button > 36) {
+    printerr("Button out of range.");
+    return NULL;
+  }
 #ifdef BUTTON_TESTING
   nav_print_PCI(pci);
 #endif
@@ -242,7 +246,8 @@ static btni_t *get_current_button(dvdnav_t *this, pci_t *pci) {
 }
 
 static dvdnav_status_t button_auto_action(dvdnav_t *this, pci_t *pci) {
-  if (get_current_button(this, pci)->auto_action_mode)
+  btni_t *button_ptr = get_current_button(this, pci);
+  if (button_ptr && button_ptr->auto_action_mode)
     return dvdnav_button_activate(this, pci);
   return DVDNAV_STATUS_OK;
 }
@@ -295,9 +300,9 @@ dvdnav_status_t dvdnav_get_highlight_area(pci_t *nav_pci , int32_t button, int32
   fprintf(MSG_OUT, "libdvdnav: Button get_highlight_area %i\n", button);
 #endif
 
-  if(!nav_pci->hli.hl_gi.hli_ss)
+  if(!nav_pci || !nav_pci->hli.hl_gi.hli_ss)
     return DVDNAV_STATUS_ERR;
-  if((button <= 0) || (button > nav_pci->hli.hl_gi.btn_ns))
+  if((button <= 0) || (button > nav_pci->hli.hl_gi.btn_ns) || (button > 36))
     return DVDNAV_STATUS_ERR;
 
 
@@ -329,7 +334,7 @@ dvdnav_status_t dvdnav_button_activate(dvdnav_t *this, pci_t *pci) {
   int32_t button;
   btni_t *button_ptr = NULL;
 
-  if(!pci->hli.hl_gi.hli_ss) {
+  if(!pci || !pci->hli.hl_gi.hli_ss) {
     printerr("Not in a menu.");
     return DVDNAV_STATUS_ERR;
   }
@@ -367,6 +372,10 @@ dvdnav_status_t dvdnav_button_activate(dvdnav_t *this, pci_t *pci) {
   }
 
   button_ptr = get_current_button(this, pci);
+  if (!button_ptr) {
+    pthread_mutex_unlock(&this->vm_lock);
+    return DVDNAV_STATUS_ERR;
+  }
   /* Finally, make the VM execute the appropriate code and probably
    * scedule a jump */
 #ifdef BUTTON_TESTING
@@ -406,7 +415,7 @@ dvdnav_status_t dvdnav_button_activate_cmd(dvdnav_t *this, int32_t button, vm_cm
 }
 
 dvdnav_status_t dvdnav_button_select(dvdnav_t *this, pci_t *pci, int32_t button) {
-  if(!pci->hli.hl_gi.hli_ss) {
+  if(!pci || !pci->hli.hl_gi.hli_ss) {
     printerr("Not in a menu.");
     return DVDNAV_STATUS_ERR;
   }
@@ -419,7 +428,7 @@ dvdnav_status_t dvdnav_button_select(dvdnav_t *this, pci_t *pci, int32_t button)
   fprintf(MSG_OUT, "libdvdnav: Button select %i\n", button);
 #endif
 
-  if((button <= 0) || (button > pci->hli.hl_gi.btn_ns)) {
+  if((button <= 0) || (button > pci->hli.hl_gi.btn_ns) || (button > 36)) {
     printerr("Button does not exist.");
     return DVDNAV_STATUS_ERR;
   }
@@ -443,7 +452,7 @@ dvdnav_status_t dvdnav_mouse_select(dvdnav_t *this, pci_t *pci, int32_t x, int32
   int32_t best,dist,d;
   int32_t mx,my,dx,dy;
 
-  if(!pci->hli.hl_gi.hli_ss) {
+  if(!pci || !pci->hli.hl_gi.hli_ss) {
     printerr("Not in a menu.");
     return DVDNAV_STATUS_ERR;
   }

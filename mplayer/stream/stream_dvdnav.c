@@ -119,15 +119,6 @@ static dvdnav_priv_t * new_dvdnav_stream(char * filename) {
     return NULL;
   }
 
-  if(1)	//from vlc: if not used dvdnav from cvs will fail
-  {
-    int len, event;
-    char buf[2048];
-
-    dvdnav_get_next_block(priv->dvdnav,buf,&event,&len);
-    dvdnav_sector_search(priv->dvdnav, 0, SEEK_SET);
-  }
-
   /* turn off dvdnav caching */
   dvdnav_set_readahead_flag(priv->dvdnav, 0);
   if(dvdnav_set_PGC_positioning_flag(priv->dvdnav, 1) != DVDNAV_STATUS_OK)
@@ -203,7 +194,8 @@ static int dvdnav_stream_read(dvdnav_priv_t * priv, unsigned char *buf, int *len
         priv->duration = dvdnav_get_duration (priv->still_length);
         if (priv->still_length <= 1) {
           pci_t *pnavpci = dvdnav_get_current_nav_pci (priv->dvdnav);
-          priv->duration = mp_dvdtimetomsec (&pnavpci->pci_gi.e_eltm);
+          if (pnavpci)
+            priv->duration = mp_dvdtimetomsec (&pnavpci->pci_gi.e_eltm);
         }
         break;
       }
@@ -234,7 +226,8 @@ static int dvdnav_stream_read(dvdnav_priv_t * priv, unsigned char *buf, int *len
           priv->still_length = nextstill;
           if (priv->still_length <= 1) {
             pci_t *pnavpci = dvdnav_get_current_nav_pci (priv->dvdnav);
-            priv->duration = mp_dvdtimetomsec (&pnavpci->pci_gi.e_eltm);
+            if (pnavpci)
+              priv->duration = mp_dvdtimetomsec (&pnavpci->pci_gi.e_eltm);
           }
         }
 
@@ -243,6 +236,7 @@ static int dvdnav_stream_read(dvdnav_priv_t * priv, unsigned char *buf, int *len
       case DVDNAV_SPU_CLUT_CHANGE: {
         memcpy(priv->spu_clut, buf, 16*sizeof(unsigned int));
         priv->state |= NAV_FLAG_SPU_SET;
+        priv->state |= NAV_FLAG_SPU_CHANGE;
         break;
       }
       case DVDNAV_WAIT: {
@@ -339,8 +333,8 @@ static int fill_buffer(stream_t *s, char *but, int len)
           priv->state |= NAV_FLAG_EOF;
           return len;
         }
-        case DVDNAV_BLOCK_OK:
         case DVDNAV_NAV_PACKET:
+        case DVDNAV_BLOCK_OK:
         case DVDNAV_STILL_FRAME:
           return len;
         case DVDNAV_WAIT: {
@@ -351,7 +345,8 @@ static int fill_buffer(stream_t *s, char *but, int len)
         case DVDNAV_VTS_CHANGE: {
           int tit = 0, part = 0;
           dvdnav_vts_change_event_t *vts_event = (dvdnav_vts_change_event_t *)s->buffer;
-          mp_msg(MSGT_CPLAYER,MSGL_INFO, "DVDNAV, switched to title: %d\r\n", vts_event->new_vtsN);
+          mp_msg(MSGT_CPLAYER,MSGL_INFO, "DVDNAV, switched to title: %d\r\n",
+                 vts_event->new_vtsN);
           priv->state |= NAV_FLAG_CELL_CHANGE;
           priv->state |= NAV_FLAG_AUDIO_CHANGE;
           priv->state |= NAV_FLAG_SPU_CHANGE;
@@ -603,9 +598,6 @@ static int open_s(stream_t *stream,int mode, void* opts, int* file_format) {
       return STREAM_UNSUPPORTED;
     }
     mp_msg(MSGT_IDENTIFY, MSGL_INFO, "ID_DVD_CURRENT_TITLE=%d\n", p->track);
-  } else if (p->track == 0) {
-    if(dvdnav_menu_call(priv->dvdnav, DVD_MENU_Root) != DVDNAV_STATUS_OK)
-      dvdnav_menu_call(priv->dvdnav, DVD_MENU_Title);
   }
   if(mp_msg_test(MSGT_IDENTIFY, MSGL_INFO))
     identify(priv, p);
@@ -640,7 +632,7 @@ void mp_dvdnav_handle_input(stream_t *stream, int cmd, int *button) {
   dvdnav_status_t status=DVDNAV_STATUS_ERR;
   pci_t *pci = dvdnav_get_current_nav_pci(nav);
 
-  if(cmd != MP_CMD_DVDNAV_SELECT && !pci)
+  if(!pci)
     return;
 
   switch(cmd) {
@@ -885,6 +877,31 @@ void mp_dvdnav_switch_title (stream_t *stream, int title) {
   dvdnav_get_number_of_titles (priv->dvdnav, &titles);
   if (title > 0 && title <= titles)
     dvdnav_title_play (priv->dvdnav, title);
+}
+
+/**
+ * \brief Check whether a menu with selectable buttons is on screen
+ * \param stream: - stream pointer
+ * \return 1 if the current navigation packet has buttons
+ */
+int mp_dvdnav_is_menu (stream_t *stream) {
+  dvdnav_priv_t *priv = stream->priv;
+  pci_t *pci = dvdnav_get_current_nav_pci(priv->dvdnav);
+
+  return pci && pci->hli.hl_gi.hli_ss && (pci->hli.hl_gi.btn_ns & 0x3f) > 0;
+}
+
+int mp_dvdnav_is_menu_spu (stream_t *stream, int aid) {
+  dvdnav_priv_t *priv = stream->priv;
+  int8_t active;
+
+  if (!((priv->state & NAV_FLAG_VTS_DOMAIN) || mp_dvdnav_is_menu(stream)))
+    return 0;
+
+  active = dvdnav_get_active_spu_stream(priv->dvdnav);
+  if (active >= 0)
+    return (active & 0x1f) == aid;
+  return aid == 0;
 }
 
 /**

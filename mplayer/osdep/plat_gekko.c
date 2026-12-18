@@ -28,6 +28,10 @@
 #include <ogcsys.h>
 #include <ogc/lwp_watchdog.h>
 #include <ogc/lwp.h>
+#include <ogc/machine/processor.h>
+#ifdef HW_RVL
+#include <di/di.h>
+#endif
 
 #include "config.h"
 #include "parser-cfg.h"
@@ -38,11 +42,19 @@
 #include "log_console.h"
 #include "gx_supp.h"
 #include "plat_gekko.h"
+#include "input/input.h"
+#include "libmenu/menu.h"	/* dir_play */
+
+#ifdef HW_RVL
+#include <wiiuse/wpad.h>
+#endif
 
 
 #ifdef HW_RVL
 #include "mload.h"
 #include "ehcmodule_elf.h"
+
+void USB2Enable(bool enable);
 
 static bool load_ehci_module()
 {
@@ -87,8 +99,77 @@ static bool FindIOS(u32 ios)
 		}
 	}
 	
-	free(titles); 
+	free(titles);
 	return false;
+}
+
+extern u32 __di_check_ahbprot(void);
+
+/*
+ * libogc's libdi only opens /dev/di when AHBPROT is disabled (the old DVDX
+ * path is gone, DI_LoadDVDX() is a no-op), so without AHBPROT the disc drive
+ * is dead. IOS_ReloadIOS() normally re-enables AHBPROT; patch ES in the
+ * running IOS so the next IOS inherits AHB access too.
+ * (Same patch as postloader/WiiFlow.)
+ */
+#define MEM_PROT		0xCD8B420A
+#define ES_MODULE_START	((u16 *)0x939F0000)
+
+static void keep_ahbprot_on_reload(void)
+{
+	static const u16 ticket_check[] = {
+		0x685B,			// ldr r3,[r3,#4]  ; get TMD pointer
+		0x22EC, 0x0052,	// movls r2, 0x1D8
+		0x189B,			// adds r3, r3, r2 ; offset of access rights in TMD
+		0x681B,			// ldr r3, [r3]    ; load access rights
+		0x4698,			// mov r8, r3
+		0x07DB			// lsls r3, r3, #31 ; check AHBPROT bit
+	};
+
+	if (!__di_check_ahbprot())
+		return;
+
+	write16(MEM_PROT, 0);
+
+	for (u16 *p = ES_MODULE_START; p < ES_MODULE_START + 0x4000; p++) {
+		if (!memcmp(p, ticket_check, sizeof(ticket_check))) {
+			p[4] = 0x23FF; // movs r3, #0xFF ; access rights always include AHB
+			DCFlushRange(p + 4, 2);
+			break;
+		}
+	}
+
+	write16(MEM_PROT, 1);
+}
+
+/*
+ * Record the IOS, AHBPROT state and the DVD drive's identity in
+ * <datadir>/drive_info.txt. Newer drive controllers (e.g. D3-2) can't read
+ * non-Nintendo DVDs at all, so this tells "no access" apart from "no support".
+ */
+static void log_drive_info(void)
+{
+	char path[sizeof(MPLAYER_DATADIR) + 32];
+	DI_DriveID id ATTRIBUTE_ALIGN(32);
+	FILE *f;
+	int ret;
+
+	snprintf(path, sizeof(path), "%s/drive_info.txt", MPLAYER_DATADIR);
+	f = fopen(path, "w");
+	if (!f)
+		return;
+
+	fprintf(f, "IOS: %d (rev %d)\n", IOS_GetVersion(), IOS_GetRevision());
+	fprintf(f, "AHBPROT disabled: %s\n", __di_check_ahbprot() ? "yes" : "NO (no DVD access)");
+
+	ret = DI_Identify(&id);
+	if (ret == 0)
+		fprintf(f, "Drive: rev 0x%04X, device code 0x%04X, release date 0x%08X\n",
+				id.rev, id.dev_code, id.rel_date);
+	else
+		fprintf(f, "Drive: DI_Identify failed (%d)\n", ret);
+
+	fclose(f);
 }
 #endif
 
@@ -100,7 +181,7 @@ static void power_cb(void) {
 	power_pressed = true;
 }
 
-static void reset_cb(void) {
+static void reset_cb(u32 irq, void *ctx) {
 	reset_pressed = true;
 }
 
@@ -118,7 +199,9 @@ static bool exit_automount_thread = false;
 
 #include <fat.h>
 #include <ntfs.h>
+#if CONFIG_EXT2
 #include <ext2.h>
+#endif
 #include "iso.h"
 #include "fst.h"
 #include "gcfst.h"
@@ -194,7 +277,9 @@ static void mountproc()
 		if (!usb->isInserted()) {
 			fatUnmount("usb:");
 			ntfsUnmount("ntfs", true);
+#if CONFIG_EXT2
 			ext2Unmount("ext2");
+#endif
 			usb->shutdown();
 			isInserted[DEVICE_USB] = false;
 		}
@@ -220,8 +305,10 @@ static void mountproc()
 					}
 					case PARTITION_TYPE_NTFS:
 						ntfsMount("ntfs", usb, sector, 2, 128, NTFS_DEFAULT | NTFS_RECOVER);
+#if CONFIG_EXT2
 					case PARTITION_TYPE_LINUX:
 						ext2Mount("ext2", usb, sector, 2, 128, EXT2_FLAG_DEFAULT);
+#endif
 				}
 			}
 		} else fatMount("usb", usb, 0, 2, 128);
@@ -260,8 +347,6 @@ static void *mountloop(void *arg)
 	
 	while (!exit_automount_thread) {
 		if (!LWP_MutexTryLock(dvd_mutex)) {
-			LWP_MutexLock(dvd_mutex);
-			
 			if (isInserted[DEVICE_DVD]) {
 				if (!dvd->isInserted()) {
 					FST_Unmount();
@@ -282,8 +367,8 @@ static void *mountloop(void *arg)
 		}
 		
 		mountproc();
-		if (exit_automount_thread) break;
-		usleep(2 * TB_USPERSEC);
+		for (int i = 0; i < 20 && !exit_automount_thread; i++)
+			usleep(100 * 1000);
 	}
 	
 	return NULL;
@@ -394,7 +479,7 @@ static int wait_for_network_initialisation()
 	{
 		if (initialise_network() >= 0) {
 			char myIP[16];
-			if (if_config(myIP, NULL, NULL, true) < 0)
+			if (if_config(myIP, NULL, NULL, true, 20) < 0)
 			{
 				sleep(5);
 				continue;
@@ -634,6 +719,221 @@ static bool DetectValidPath()
 	return false;
 }
 
+#ifdef HW_RVL
+/*
+ * DVD-only mode: when started without arguments MPlayer CE plays the disc in
+ * the drive. Anything that used to fall back to the main menu exits to the
+ * loader (WiiFlow, HBC, or the Wii Menu when there is none) after a
+ * confirmation screen.
+ */
+#define EXIT_RC_CONFIRMED 3	/* "quit 3" from the dvd_home dialog (menu.conf) */
+
+bool dvd_mode = false;
+static bool playback_started = false;
+
+static char *dvd_args[] = {
+	"sd:/apps/mplayer-ce/mplayer.dol",
+	"-menu", "-menu-root", "dvd_home",
+	"-nocache",
+	"-quiet",
+	"-v",
+	"dvdnav://"
+};
+
+#define LOG(...) log_console_file_printf(__VA_ARGS__)
+
+/* The loader's return stub (HBC, WiiFlow) that exit() jumps to. */
+static bool return_stub_present(void)
+{
+	const char *magic = (const char *)0x80001804;
+	return !memcmp(magic, "STUBHAXX", 8) || !memcmp(magic + 4, "STUBHAXX", 8);
+}
+
+static void log_exit(const char *where, int rc)
+{
+	LOG("[dvd] %s: rc=%d power=%d reset=%d played=%d, return stub %s\n",
+		where, rc, power_pressed, reset_pressed, playback_started,
+		return_stub_present() ? "present (exit returns to loader)"
+		                      : "absent (exit returns to Wii Menu)");
+	log_console_set_file(NULL);
+}
+
+int mplayer_is_paused(void);
+int vf_menu_is_shown(void);
+
+extern int verbose;
+
+void plat_playback_started(void)
+{
+	playback_started = true;
+	LOG("[dvd] playback started\n");
+	verbose = 0;	/* -v was for the startup log only */
+}
+
+/* HOME: pause and open the Resume/Exit dialog, or close it again. */
+void plat_home_pressed(void)
+{
+	if (vf_menu_is_shown()) {
+		mp_input_queue_cmd(mp_input_parse_cmd("menu hide"));
+		if (mplayer_is_paused())
+			mp_input_queue_cmd(mp_input_parse_cmd("pause"));
+	} else {
+		mp_input_queue_cmd(mp_input_parse_cmd("menu show"));
+		if (!mplayer_is_paused())
+			mp_input_queue_cmd(mp_input_parse_cmd("pause"));
+	}
+}
+
+/* 1 = A/Start, -1 = B/HOME (or power/reset), 0 = nothing pressed. */
+static int poll_buttons(void)
+{
+	u32 wdown = 0, pdown = 0;
+	
+	WPAD_ScanPads();
+	PAD_ScanPads();
+	
+	for (int i = 0; i < WPAD_MAX_WIIMOTES; i++)
+		wdown |= WPAD_ButtonsDown(i);
+	for (int i = 0; i < PAD_CHANMAX; i++)
+		pdown |= PAD_ButtonsDown(i);
+	
+	if (power_pressed || reset_pressed)
+		return -1;
+	if ((wdown & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) || (pdown & (PAD_BUTTON_A | PAD_BUTTON_START)))
+		return 1;
+	if ((wdown & (WPAD_BUTTON_B | WPAD_BUTTON_HOME | WPAD_CLASSIC_BUTTON_B | WPAD_CLASSIC_BUTTON_HOME)) ||
+		(pdown & PAD_BUTTON_B))
+		return -1;
+	return 0;
+}
+
+static bool wpad_started = false;
+
+/* WPAD must only be started once: it can't be restarted after a shutdown. */
+static void start_input(void)
+{
+	if (!wpad_started) {
+		WPAD_Init();
+		PAD_Init();
+		wpad_started = true;
+	}
+}
+
+static void stop_input(void)
+{
+	if (wpad_started) {
+		WPAD_Disconnect(WPAD_CHAN_ALL);
+		WPAD_Shutdown();
+		wpad_started = false;
+	}
+}
+
+static void wait_for_button(void)
+{
+	start_input();
+	
+	while (poll_buttons() == 0)
+		VIDEO_WaitVSync();
+}
+
+static void shutdown_devices(void)
+{
+	DI_Close();
+
+	if (isInserted[DEVICE_SD]) {
+		fatUnmount("sd:");
+		sd->shutdown();
+		isInserted[DEVICE_SD] = false;
+	}
+	if (isInserted[DEVICE_USB]) {
+		fatUnmount("usb:");
+		ntfsUnmount("ntfs", true);
+#if CONFIG_EXT2
+		ext2Unmount("ext2");
+#endif
+		usb->shutdown();
+		isInserted[DEVICE_USB] = false;
+	}
+}
+
+static void leave_to_loader(void)
+{
+	exit_automount_thread = true;
+	if (mountthread != LWP_THREAD_NULL) {
+		LWP_JoinThread(mountthread, NULL);
+		mountthread = LWP_THREAD_NULL;
+	}
+	
+	stop_input();
+	log_exit("leave_to_loader", 0);
+	shutdown_devices();
+	
+	if (power_pressed)
+		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+	
+	exit(0);	/* returns to the loader stub, or the Wii Menu */
+}
+
+static void preflight_fail(const char *msg)
+{
+	LOG("[dvd] preflight failed: %s\n", msg);
+	printf("\n%s\n\nPress A to exit.\n", msg);
+	wait_for_button();
+	leave_to_loader();
+}
+
+/* Make sure there is a DVD this drive can actually read before starting. */
+static void dvd_preflight(void)
+{
+	static u8 sector[2048] ATTRIBUTE_ALIGN(32);
+	bool mounted;
+	int ret = -1;
+	
+	printf("\n\n    MPlayer CE - DVD Player\n\n");
+	
+	if (!__di_check_ahbprot())
+		preflight_fail("MPlayer CE has no access to the disc drive.\n\n"
+			"Launch it from the Homebrew Channel (1.0.7 or newer)\n"
+			"or another loader that grants AHB access.");
+	
+	start_input();
+	
+	if (!dvd->isInserted()) {
+		printf("Please insert a DVD.  (HOME: exit)\n");
+		
+		while (!dvd->isInserted()) {
+			if (poll_buttons() < 0)
+				leave_to_loader();
+			usleep(100 * 1000);
+		}
+	}
+	
+	printf("Reading disc...\n");
+	
+	LWP_MutexLock(dvd_mutex);
+	LOG("[dvd] mounting, status 0x%x\n", DI_GetStatus());
+	mounted = dvd->startup();
+	LOG("[dvd] mount %s, status 0x%x\n", mounted ? "ok" : "FAILED", DI_GetStatus());
+	if (mounted) {
+		dvd_lasttick = gettime();
+		ret = DI_ReadDVD(sector, 1, 16);
+		LOG("[dvd] read sector 16: ret %d, \"%.5s\" label \"%.32s\"\n",
+			ret, (char *)sector + 1, (char *)sector + 40);
+	}
+	LWP_MutexUnlock(dvd_mutex);
+	
+	if (!mounted)
+		preflight_fail("The disc couldn't be read.\n\n"
+			"Check that it is a DVD and that it is clean.");
+	
+	/* The drive spun the disc up but refuses to read it: newer drives
+	 * (D3-2 and later) only read Nintendo discs. */
+	if (ret != 0)
+		preflight_fail("This Wii's disc drive is a newer model that can't read DVDs.\n\n"
+			"DVD playback needs a disc drive from an early (2006-2008) Wii.");
+}
+
+#else
 static char *default_args[] = {
 	"sd:/apps/mplayer-ce/mplayer.dol",
 	"-bgvideo", NULL,
@@ -641,9 +941,9 @@ static char *default_args[] = {
 	"-menu", "-menu-startup",
 	"-quiet"
 };
+#endif
 
 extern void __exception_setreload(int t);
-extern u32 __di_check_ahbprot(void);
 
 void plat_init(int *argc, char **argv[])
 {
@@ -660,16 +960,18 @@ void plat_init(int *argc, char **argv[])
 	bool ehci = false;
 	
 	if (FindIOS(202)) {
+		keep_ahbprot_on_reload();
 		IOS_ReloadIOS(202);
 		if (mload_init())
 			ehci = load_ehci_module();
 	} else if (!__di_check_ahbprot()) {
+		// No AHBPROT: DVD access is unavailable with current libdi.
 		s32 preferred = IOS_GetPreferredVersion();
 		if (preferred == 58 || preferred == 61)
 			IOS_ReloadIOS(preferred);
-		else DI_LoadDVDX(true);
 	}
 	
+	DI_UseCache(false);	/* libdvdcss does its own buffering (device.c) */
 	DI_Init();
 	USB2Enable(ehci);
 #endif
@@ -688,13 +990,35 @@ void plat_init(int *argc, char **argv[])
 		mpviClear();
 		exit(0);
 	}
-	
+
+#ifdef HW_RVL
+	log_drive_info();
+#endif
 	LoadParams();
 	read_net_config();
 	
-#ifndef HW_DOL
-	if (*argc < 2)
-#endif
+#ifdef HW_RVL
+	if (*argc < 2) {
+		char logpath[sizeof(MPLAYER_DATADIR) + 16];
+		
+		snprintf(logpath, sizeof(logpath), "%s/mplayer.log", MPLAYER_DATADIR);
+		log_console_set_file(logpath);
+		setvbuf(stdout, NULL, _IONBF, 0);	/* nothing lost in a crash */
+		setenv("DVDCSS_VERBOSE", "2", 1);
+		/* Crack CSS keys lazily per title instead of scanning all 99 VTS up front */
+		setenv("DVDREAD_NOKEYS", "1", 1);
+		LOG("[dvd] MPlayer CE DVD mode, built " __DATE__ " " __TIME__ "\n");
+		LOG("[dvd] IOS %d rev %d, AHBPROT %s, return stub %s\n",
+			IOS_GetVersion(), IOS_GetRevision(),
+			__di_check_ahbprot() ? "off (ok)" : "ON",
+			return_stub_present() ? "present" : "absent");
+		
+		dvd_mode = true;
+		dir_play = 0;	/* a flag option: there is no -nodir_play */
+		*argc = sizeof(dvd_args) / sizeof(char *);
+		*argv = dvd_args;
+	}
+#else
 	{
 		default_args[2] = malloc(sizeof(char) * strlen(MPLAYER_DATADIR) + 16);
 		strcpy(default_args[2], MPLAYER_DATADIR);
@@ -702,13 +1026,6 @@ void plat_init(int *argc, char **argv[])
 		default_args[4] = malloc(sizeof(char) * strlen(MPLAYER_DATADIR) + 16);
 		strcpy(default_args[4], MPLAYER_DATADIR);
 		
-#ifdef HW_RVL
-		if (CONF_GetAspectRatio() == CONF_ASPECT_16_9)
-		{	// 16:9
-			strcat(default_args[2], "/loop-wide.avi");
-			strcat(default_args[4], "/loop-wide.avi");
-		} else
-#endif
 		{	// 4:3
 			strcat(default_args[2], "/loop.avi");
 			strcat(default_args[4], "/loop.avi");
@@ -717,6 +1034,7 @@ void plat_init(int *argc, char **argv[])
 		*argc = sizeof(default_args) / sizeof(char *);
 		*argv = default_args;
 	}
+#endif
 	
 #ifdef HW_RVL
 	SYS_SetPowerCallback(power_cb);
@@ -725,7 +1043,10 @@ void plat_init(int *argc, char **argv[])
 	LWP_MutexInit(&dvd_mutex, false);
 	LWP_CreateThread(&mountthread, mountloop, NULL, mountstack, MOUNT_STACKSIZE, 40);
 	
-	LWP_CreateThread(&netthread, networkthreadfunc, NULL, netstack, NET_STACKSIZE, 40);
+	if (dvd_mode)
+		dvd_preflight();	/* DVD mode needs no network */
+	else
+		LWP_CreateThread(&netthread, networkthreadfunc, NULL, netstack, NET_STACKSIZE, 40);
 #else
 	wait_for_network_initialisation();
 #endif
@@ -743,12 +1064,40 @@ void plat_init(int *argc, char **argv[])
 
 void plat_deinit(int rc) 
 {
+#ifdef HW_RVL
+	if (dvd_mode)
+		LOG("[dvd] plat_deinit rc=%d\n", rc);
+#endif
 	log_console_deinit();
 	mpviClear();
 	
 #ifdef HW_RVL
+	if (dvd_mode && !power_pressed && !reset_pressed && rc != EXIT_RC_CONFIRMED) {
+		mpviSetup(video_mode, overscan);
+		log_console_init(vmode, 0);
+		
+		printf("\n\n    MPlayer CE - DVD Player\n\n%s\n\nPress A to exit.\n",
+			playback_started ? "The disc has finished playing."
+			                 : "The disc couldn't be played.");
+		wait_for_button();
+		
+		log_console_deinit();
+		mpviClear();
+	}
+#endif
+	
+#ifdef HW_RVL
 	exit_automount_thread = true;
-	LWP_JoinThread(mountthread, NULL);
+	if (mountthread != LWP_THREAD_NULL) {
+		LWP_JoinThread(mountthread, NULL);
+		mountthread = LWP_THREAD_NULL;
+	}
+	
+	if (dvd_mode) {
+		stop_input();
+		log_exit("plat_deinit", rc);
+	}
+	shutdown_devices();
 	
 	if (power_pressed)
 		SYS_ResetSystem(SYS_POWEROFF, 0, 0);
